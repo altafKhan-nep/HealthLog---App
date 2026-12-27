@@ -1,7 +1,7 @@
 import { Request, Response, NextFunction } from "express";
 import jwt from "jsonwebtoken";
-
-const JWT_SECRET = process.env.JWT_SECRET as string;
+import { getJwtSecret } from "../config";
+import { isValidObjectId } from "../utils/validation";
 
 export interface AuthedRequest extends Request {
   userId?: string;
@@ -14,13 +14,19 @@ export function requireAuth(req: AuthedRequest, res: Response, next: NextFunctio
     return res.status(401).json({ error: "Missing or malformed Authorization header" });
   }
 
-  const token = header.replace("Bearer ", "");
+  const token = header.slice("Bearer ".length).trim();
+  if (!token) {
+    return res.status(401).json({ error: "Missing or malformed Authorization header" });
+  }
 
   try {
-    const payload = jwt.verify(token, JWT_SECRET) as { sub: string };
+    const payload = jwt.verify(token, getJwtSecret(), { algorithms: ["HS256"] }) as { sub?: unknown };
+    if (typeof payload.sub !== "string" || !isValidObjectId(payload.sub)) {
+      return res.status(401).json({ error: "Invalid or expired token" });
+    }
     req.userId = payload.sub;
     next();
-  } catch (err) {
+  } catch {
     return res.status(401).json({ error: "Invalid or expired token" });
   }
 }

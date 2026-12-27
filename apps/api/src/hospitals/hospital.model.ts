@@ -24,6 +24,8 @@ const hospitalSchema = new Schema<IHospital>({
   createdAt: { type: Date, default: Date.now },
 });
 
-hospitalSchema.index({ userId: 1, name: 1 }, { unique: true, partialFilterExpression: { userId: { $ne: null } } });
+hospitalSchema.index({ userId: 1, name: 1 }, { unique: true, partialFilterExpression: { userId: { $type: "objectId" } } });
+hospitalSchema.index({ isGlobal: 1, name: 1 });
+hospitalSchema.index({ isGlobal: 1, lastVisitDate: -1 });
 
 export const Hospital = model<IHospital>("Hospital", hospitalSchema);

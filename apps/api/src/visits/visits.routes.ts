@@ -12,7 +12,7 @@ import {
   deleteAttachment,
 } from "./visits.controller";
 
-const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024 } });
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 15 * 1024 * 1024, files: 1 } });
 const router = Router();
 
 router.use(requireAuth);

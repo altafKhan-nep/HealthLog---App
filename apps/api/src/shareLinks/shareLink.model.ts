@@ -28,4 +28,7 @@ const shareLinkSchema = new Schema<IShareLink>({
   createdAt: { type: Date, default: Date.now },
 });
 
+shareLinkSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
+shareLinkSchema.index({ userId: 1, createdAt: -1 });
+
 export const ShareLink = model<IShareLink>("ShareLink", shareLinkSchema);

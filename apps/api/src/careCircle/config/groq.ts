@@ -1,15 +1,81 @@
 import Groq from "groq-sdk";
 
-const groq = new Groq({ apiKey: process.env.GROQ_API_KEY });
+let groqClient: Groq | null = null;
 
-const TEXT_MODEL = "openai/gpt-oss-120b";
-const VISION_MODEL = "qwen/qwen3.6-27b";
+function getGroqClient(): Groq {
+  if (!groqClient) {
+    const apiKey = process.env.GROQ_API_KEY;
+    if (!apiKey) throw new Error("GROQ_API_KEY is not configured");
+    groqClient = new Groq({ apiKey });
+  }
+  return groqClient;
+}
+
+const TEXT_MODEL = process.env.GROQ_TEXT_MODEL || "openai/gpt-oss-120b";
+const VISION_MODEL = process.env.GROQ_VISION_MODEL || "qwen/qwen3.6-27b";
+
+export interface ExtractedReportFields {
+  testResults: Array<{ testName: string; value: number; unit: string; referenceRange: string }>;
+  diagnosis: string | null;
+  medication: string | null;
+  doctorName: string | null;
+  hospitalGuess: string | null;
+}
+
+const EMPTY_EXTRACTION: ExtractedReportFields = {
+  testResults: [],
+  diagnosis: null,
+  medication: null,
+  doctorName: null,
+  hospitalGuess: null,
+};
+
+const MAX_OCR_CHARS = 40_000;
+const MAX_SUMMARY_CHARS = 5_000;
+
+function truncateText(value: string, max: number): string {
+  return value.length > max ? value.slice(0, max) : value;
+}
+
+function normalizeExtraction(raw: any): ExtractedReportFields {
+  const cleanString = (value: unknown, max = 2_000): string | null =>
+    typeof value === "string" && value.trim() ? value.trim().slice(0, max) : null;
+
+  const testResults = Array.isArray(raw?.testResults)
+    ? raw.testResults
+        .filter(
+          (t: any) =>
+            t &&
+            typeof t.testName === "string" &&
+            t.testName.trim() &&
+            typeof t.value === "number" &&
+            Number.isFinite(t.value) &&
+            Math.abs(t.value) <= 1e12
+        )
+        .slice(0, 200)
+        .map((t: any) => ({
+          testName: t.testName.trim().slice(0, 120),
+          value: t.value,
+          unit: typeof t.unit === "string" ? t.unit.trim().slice(0, 40) : "",
+          referenceRange: typeof t.referenceRange === "string" ? t.referenceRange.trim().slice(0, 80) : "",
+        }))
+    : [];
+
+  return {
+    testResults,
+    diagnosis: cleanString(raw?.diagnosis),
+    medication: cleanString(raw?.medication),
+    doctorName: cleanString(raw?.doctorName, 150),
+    hospitalGuess: cleanString(raw?.hospitalGuess, 150),
+  };
+}
 
 /**
  * Extract structured fields from raw OCR text using Groq LLM.
  */
-export async function extractReportFields(ocrText: string) {
-  const response = await groq.chat.completions.create({
+export async function extractReportFields(ocrText: string): Promise<ExtractedReportFields> {
+  const truncated = truncateText(ocrText, MAX_OCR_CHARS);
+  const response = await getGroqClient().chat.completions.create({
     model: TEXT_MODEL,
     temperature: 0.1,
     messages: [
@@ -27,23 +93,19 @@ If a field cannot be determined, use null. Never fabricate values.`,
       },
       {
         role: "user",
-        content: `Extract structured data from this medical report OCR text:\n\n${ocrText}`,
+        content: `Extract structured data from this medical report OCR text:\n\n${truncated}`,
       },
     ],
   });
 
   const content = response.choices[0]?.message?.content || "{}";
   const jsonMatch = content.match(/\{[\s\S]*\}/);
-  if (!jsonMatch) {
-    return {
-      testResults: [],
-      diagnosis: null,
-      medication: null,
-      doctorName: null,
-      hospitalGuess: null,
-    };
+  if (!jsonMatch) return EMPTY_EXTRACTION;
+  try {
+    return normalizeExtraction(JSON.parse(jsonMatch[0]));
+  } catch {
+    return EMPTY_EXTRACTION;
   }
-  return JSON.parse(jsonMatch[0]);
 }
 
 /**
@@ -57,7 +119,7 @@ export async function generatePlainLanguageSummary(
     medication: string | null;
   }
 ): Promise<string> {
-  const response = await groq.chat.completions.create({
+  const response = await getGroqClient().chat.completions.create({
     model: TEXT_MODEL,
     temperature: 0.3,
     messages: [
@@ -80,21 +142,24 @@ RULES:
       },
       {
         role: "user",
-        content: `Medical report text:\n${ocrText}\n\nExtracted data:\n${JSON.stringify(extractedFields, null, 2)}\n\nWrite a plain-language explanation.`,
+        content: `Medical report text:\n${truncateText(ocrText, MAX_OCR_CHARS)}\n\nExtracted data:\n${JSON.stringify(extractedFields, null, 2)}\n\nWrite a plain-language explanation.`,
       },
     ],
   });
 
-  return response.choices[0]?.message?.content || "Summary unavailable. Please consult your doctor.";
+  const summary = response.choices[0]?.message?.content || "Summary unavailable. Please consult your doctor.";
+  return truncateText(summary, MAX_SUMMARY_CHARS);
 }
 
 /**
  * Extract text from image using Groq vision (qwen model).
  * Falls back gracefully if vision model is unavailable.
  */
-export async function extractTextFromImage(imageBase64: string): Promise<string> {
+export async function extractTextFromImage(imageBase64: string, mimeType = "image/jpeg"): Promise<string> {
+  if (!imageBase64 || typeof imageBase64 !== "string") return "";
+  const safeMime = mimeType.toLowerCase().startsWith("image/") ? mimeType.toLowerCase() : "image/jpeg";
   try {
-    const response = await groq.chat.completions.create({
+    const response = await getGroqClient().chat.completions.create({
       model: VISION_MODEL,
       temperature: 0,
       messages: [
@@ -108,7 +173,7 @@ export async function extractTextFromImage(imageBase64: string): Promise<string>
             {
               type: "image_url",
               image_url: {
-                url: `data:image/jpeg;base64,${imageBase64}`,
+                url: `data:${safeMime};base64,${imageBase64}`,
               },
             },
           ],
@@ -118,7 +183,7 @@ export async function extractTextFromImage(imageBase64: string): Promise<string>
 
     return response.choices[0]?.message?.content || "";
   } catch (err: any) {
-    console.error("[groq] vision extraction failed:", err.message);
+    console.error("[groq] vision extraction failed:", err?.message || err);
     return "";
   }
 }

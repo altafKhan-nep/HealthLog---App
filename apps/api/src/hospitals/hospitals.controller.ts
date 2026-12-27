@@ -1,7 +1,37 @@
-import { Request, Response } from "express";
+import { Response } from "express";
 import { Hospital } from "./hospital.model";
 import { Visit } from "../visits/visit.model";
 import { AuthedRequest } from "../middleware/requireAuth";
+import { isHospitalType, isNonEmptyString, isStringWithin, isValidObjectId, normalizeName } from "../utils/validation";
+
+const HOSPITAL_NAME_MAX = 150;
+const LOCATION_MAX = 300;
+
+function validateHospitalFields(body: any, requireName: boolean): { error?: string; name?: string; type?: string; location?: string } {
+  const out: { error?: string; name?: string; type?: string; location?: string } = {};
+
+  if (requireName || body?.name !== undefined) {
+    if (!isStringWithin(body?.name, 1, HOSPITAL_NAME_MAX)) {
+      return { error: `Hospital name is required and must be at most ${HOSPITAL_NAME_MAX} characters` };
+    }
+    out.name = normalizeName(body.name);
+  }
+  if (body?.type !== undefined) {
+    if (!isHospitalType(body.type)) return { error: "Invalid hospital type" };
+    out.type = body.type;
+  }
+  if (body?.location !== undefined) {
+    if (!isStringWithin(body.location, 0, LOCATION_MAX)) {
+      return { error: `location must be at most ${LOCATION_MAX} characters` };
+    }
+    out.location = body.location.trim();
+  }
+  return out;
+}
+
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
 
 /** GET /api/hospitals — list global hospitals + user's hospitals */
 export async function listHospitals(req: AuthedRequest, res: Response) {
@@ -31,23 +61,32 @@ export async function listVisitedHospitals(req: AuthedRequest, res: Response) {
 /** POST /api/hospitals — create a new hospital (user-specific) */
 export async function createHospital(req: AuthedRequest, res: Response) {
   try {
-    const { name, type, location } = req.body;
-    if (!name) return res.status(400).json({ error: "Hospital name is required" });
+    const body = req.body ?? {};
+    if (!isNonEmptyString(body.name)) return res.status(400).json({ error: "Hospital name is required" });
 
-    const existing = await Hospital.findOne({ userId: req.userId, name: name.trim() });
+    const parsed = validateHospitalFields(body, true);
+    if (parsed.error) return res.status(400).json({ error: parsed.error });
+
+    const existing = await Hospital.findOne({
+      userId: req.userId,
+      name: { $regex: `^${escapeRegex(parsed.name!)}$`, $options: "i" },
+    });
     if (existing) return res.status(409).json({ error: "Hospital already exists", hospital: existing });
 
     const hospital = await Hospital.create({
       userId: req.userId,
-      name: name.trim(),
-      type: type || "hospital",
-      location: location || "",
+      name: parsed.name,
+      type: parsed.type || "hospital",
+      location: parsed.location || "",
       isGlobal: false,
     });
     return res.status(201).json(hospital);
   } catch (err: any) {
-    if (err.code === 11000) {
-      const hospital = await Hospital.findOne({ userId: req.userId, name: req.body.name.trim() });
+    if (err?.code === 11000) {
+      const name = isNonEmptyString(req.body?.name) ? normalizeName(req.body.name) : "";
+      const hospital = name
+        ? await Hospital.findOne({ userId: req.userId, name: { $regex: `^${escapeRegex(name)}$`, $options: "i" } })
+        : null;
       return res.status(409).json({ error: "Hospital already exists", hospital });
     }
     console.error("[hospitals] create error:", err);
@@ -58,24 +97,31 @@ export async function createHospital(req: AuthedRequest, res: Response) {
 /** PUT /api/hospitals/:id — update a user-owned (non-global) hospital */
 export async function updateHospital(req: AuthedRequest, res: Response) {
   try {
+    if (!isValidObjectId(req.params.id)) return res.status(400).json({ error: "Invalid hospital id" });
     const hospital = await Hospital.findOne({ _id: req.params.id, userId: req.userId, isGlobal: false });
     if (!hospital) return res.status(404).json({ error: "Hospital not found" });
 
-    const { name, type, location } = req.body;
+    const body = req.body ?? {};
+    const parsed = validateHospitalFields(body, false);
+    if (parsed.error) return res.status(400).json({ error: parsed.error });
 
-    if (name && name.trim() !== hospital.name) {
-      const dup = await Hospital.findOne({ userId: req.userId, name: name.trim(), _id: { $ne: hospital._id } });
+    if (parsed.name && parsed.name.toLowerCase() !== hospital.name.toLowerCase()) {
+      const dup = await Hospital.findOne({
+        userId: req.userId,
+        name: { $regex: `^${escapeRegex(parsed.name)}$`, $options: "i" },
+        _id: { $ne: hospital._id },
+      });
       if (dup) return res.status(409).json({ error: "You already have a hospital with that name" });
     }
 
-    if (name) hospital.name = name.trim();
-    if (location !== undefined) hospital.location = location;
-    if (type) hospital.type = type;
+    if (parsed.name !== undefined) hospital.name = parsed.name;
+    if (parsed.type !== undefined) hospital.type = parsed.type as "hospital" | "clinic";
+    if (parsed.location !== undefined) hospital.location = parsed.location;
 
     await hospital.save();
     return res.json(hospital);
   } catch (err: any) {
-    if (err.code === 11000) return res.status(409).json({ error: "You already have a hospital with that name" });
+    if (err?.code === 11000) return res.status(409).json({ error: "You already have a hospital with that name" });
     console.error("[hospitals] update error:", err);
     return res.status(500).json({ error: "Failed to update hospital" });
   }
@@ -84,10 +130,11 @@ export async function updateHospital(req: AuthedRequest, res: Response) {
 /** DELETE /api/hospitals/:id — delete a user-owned hospital (blocked if it has visits) */
 export async function deleteHospital(req: AuthedRequest, res: Response) {
   try {
+    if (!isValidObjectId(req.params.id)) return res.status(400).json({ error: "Invalid hospital id" });
     const hospital = await Hospital.findOne({ _id: req.params.id, userId: req.userId, isGlobal: false });
     if (!hospital) return res.status(404).json({ error: "Hospital not found" });
 
-    const visitCount = await Visit.countDocuments({ userId: req.userId, hospitalId: hospital._id });
+    const visitCount = await Visit.countDocuments({ hospitalId: hospital._id });
     if (visitCount > 0) {
       return res.status(409).json({
         error: `This hospital has ${visitCount} visit${visitCount > 1 ? "s" : ""} attached. Delete or move those visits first.`,
@@ -105,6 +152,7 @@ export async function deleteHospital(req: AuthedRequest, res: Response) {
 /** GET /api/hospitals/:id — get hospital detail */
 export async function getHospital(req: AuthedRequest, res: Response) {
   try {
+    if (!isValidObjectId(req.params.id)) return res.status(400).json({ error: "Invalid hospital id" });
     const hospital = await Hospital.findOne({
       _id: req.params.id,
       $or: [{ isGlobal: true }, { userId: req.userId }],
@@ -120,13 +168,24 @@ export async function getHospital(req: AuthedRequest, res: Response) {
 /** GET /api/hospitals/:id/doctors — distinct doctors at this hospital */
 export async function getHospitalDoctors(req: AuthedRequest, res: Response) {
   try {
+    if (!isValidObjectId(req.params.id)) return res.status(400).json({ error: "Invalid hospital id" });
+
+    const hospital = await Hospital.findOne({
+      _id: req.params.id,
+      $or: [{ isGlobal: true }, { userId: req.userId }],
+    }).select("_id");
+    if (!hospital) return res.status(404).json({ error: "Hospital not found" });
+
     const visits = await Visit.find({
       userId: req.userId,
       hospitalId: req.params.id,
       doctorName: { $ne: "" },
-    }).sort({ visitDate: -1 });
+    })
+      .select("doctorName")
+      .sort({ visitDate: -1 })
+      .lean();
 
-    const doctors = [...new Set(visits.map((v) => v.doctorName))];
+    const doctors = [...new Set(visits.map((v) => v.doctorName).filter(Boolean))];
     return res.json(doctors);
   } catch (err) {
     console.error("[hospitals] doctors error:", err);
@@ -137,6 +196,7 @@ export async function getHospitalDoctors(req: AuthedRequest, res: Response) {
 /** GET /api/hospitals/:id/visits — visits for a specific hospital */
 export async function getHospitalVisits(req: AuthedRequest, res: Response) {
   try {
+    if (!isValidObjectId(req.params.id)) return res.status(400).json({ error: "Invalid hospital id" });
     const hospital = await Hospital.findOne({
       _id: req.params.id,
       $or: [{ isGlobal: true }, { userId: req.userId }],

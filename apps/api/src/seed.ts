@@ -4,8 +4,10 @@ import bcrypt from "bcryptjs";
 import { User } from "./auth/auth.model";
 import { Hospital } from "./hospitals/hospital.model";
 import { Visit } from "./visits/visit.model";
+import { ShareLink } from "./shareLinks/shareLink.model";
+import { CareCircleRequest } from "./careCircle/careCircleRequest.model";
 
-const MONGODB_URI = process.env.MONGODB_URI as string;
+const MONGODB_URI = process.env.MONGODB_URI?.trim();
 
 const globalHospitals = [
   { name: "B.P. Koirala Institute of Health Sciences", location: "Dharan, Sunsari", type: "hospital" as const },
@@ -24,24 +26,6 @@ const globalHospitals = [
   { name: "Nobel Medical College", location: "Biratnagar, Morang", type: "hospital" as const },
   { name: "Janaki Medical College", location: "Janakpur, Dhanusha", type: "hospital" as const },
 ];
-
-const doctors: Record<string, string[]> = {
-  "B.P. Koirala Institute of Health Sciences": ["Dr. Ramesh Adhikari", "Dr. Suman K.C.", "Dr. Anita Sharma"],
-  "Nepal Mediciti Hospital": ["Dr. Bikash Koirala", "Dr. Priya Thapa", "Dr. Rajesh Gupta"],
-  "Grande International Hospital": ["Dr. Prakash Bikram Shah", "Dr. Nisha Maharjan", "Dr. Arjun Das"],
-  "Kathmandu Medical College": ["Dr. Sushil Koirala", "Dr. Kamala Shrestha", "Dr. Deepak Rai"],
-  "Tribhuvan University Teaching Hospital": ["Dr. Bhola Rijal", "Dr. Sarita Lamichhane", "Dr. Mohan Krishna Shrestha"],
-  "Nepal Medical College": ["Dr. Kiran Bista", "Dr. Anju Gurung", "Dr. Rajan Pandey"],
-  "Patan Hospital": ["Dr. Hira Kaji Manandhar", "Dr. Sunita Shakya", "Dr. Prabin Kumar Das"],
-  "Manipal Teaching Hospital": ["Dr. Gopal Sedhai", "Dr. Rita Bhandari", "Dr. Santosh Khanal"],
-  "Civil Service Hospital": ["Dr. Chandra Kishor Jha", "Dr. Laxmi Devkota", "Dr. Prakash Chandra Tiwari"],
-  "Om Hospital": ["Dr. Raju Adhikari", "Dr. Neelam Karki"],
-  "Lumbini Medical College": ["Dr. Hari Bahadur Thapa", "Dr. Krishna Prasad Adhikari"],
-  "Western Regional Hospital": ["Dr. Ram Hari Poudel", "Dr. Sushila Bhattarai"],
-  "Dhulikhel Hospital": ["Dr. Manoj Lama", "Dr. Kabita Shrestha"],
-  "Nobel Medical College": ["Dr. Arvind Kumar Singh", "Dr. Pooja Kumari"],
-  "Janaki Medical College": ["Dr. Ramesh Prasad Yadav", "Dr. Sunita Devi"],
-};
 
 const testReports = [
   {
@@ -237,20 +221,23 @@ const testReports = [
   },
 ];
 
-function pickRandom<T>(arr: T[]): T {
-  return arr[Math.floor(Math.random() * arr.length)];
-}
-
 async function seed() {
+  if (!MONGODB_URI) {
+    throw new Error("MONGODB_URI is not set — check your .env file");
+  }
   await mongoose.connect(MONGODB_URI);
   console.log("[seed] Connected to MongoDB");
 
-  await User.deleteMany({});
-  await Hospital.deleteMany({});
-  await Visit.deleteMany({});
+  await Promise.all([
+    User.deleteMany({}),
+    Hospital.deleteMany({}),
+    Visit.deleteMany({}),
+    ShareLink.deleteMany({}),
+    CareCircleRequest.deleteMany({}),
+  ]);
   console.log("[seed] Cleared existing data");
 
-  const passwordHash = await bcrypt.hash("password123", 10);
+  const passwordHash = await bcrypt.hash("password123", 12);
 
   // === User 1: Altaf Khan (Main user) ===
   const altaf = await User.create({
@@ -301,11 +288,11 @@ async function seed() {
     },
   });
 
-  // Setup care circle
-  altaf.careCircleMembers.push(sita._id, arjun._id);
-  sita.careCircleMembers.push(altaf._id);
-  await altaf.save();
-  await sita.save();
+  // Setup mutual care-circle links: Altaf ↔ Sita and Altaf ↔ Arjun
+  altaf.careCircleMembers = [sita._id, arjun._id];
+  sita.careCircleMembers = [altaf._id];
+  arjun.careCircleMembers = [altaf._id];
+  await Promise.all([altaf.save(), sita.save(), arjun.save()]);
   console.log("[seed] Created 3 users with care circle connections");
 
   // Create all hospitals
@@ -344,8 +331,8 @@ async function seed() {
     });
     await Hospital.findByIdAndUpdate(hospital._id, {
       $inc: { visitCount: 1 },
-      $set: { lastVisitDate: v.date },
       $min: { firstVisitDate: v.date },
+      $max: { lastVisitDate: v.date },
     });
   }
   console.log(`[seed] Created ${altafVisits.length} visits for Altaf`);
@@ -373,8 +360,8 @@ async function seed() {
     });
     await Hospital.findByIdAndUpdate(hospital._id, {
       $inc: { visitCount: 1 },
-      $set: { lastVisitDate: v.date },
       $min: { firstVisitDate: v.date },
+      $max: { lastVisitDate: v.date },
     });
   }
   console.log(`[seed] Created ${sitaVisits.length} visits for Sita`);
@@ -400,8 +387,8 @@ async function seed() {
     });
     await Hospital.findByIdAndUpdate(hospital._id, {
       $inc: { visitCount: 1 },
-      $set: { lastVisitDate: v.date },
       $min: { firstVisitDate: v.date },
+      $max: { lastVisitDate: v.date },
     });
   }
   console.log(`[seed] Created ${arjunVisits.length} visits for Arjun`);

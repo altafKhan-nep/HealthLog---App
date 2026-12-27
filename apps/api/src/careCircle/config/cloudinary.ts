@@ -1,10 +1,18 @@
 import { v2 as cloudinary } from "cloudinary";
 
-cloudinary.config({
-  cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
-  api_key: process.env.CLOUDINARY_API_KEY,
-  api_secret: process.env.CLOUDINARY_API_SECRET,
-});
+let configured = false;
+
+function ensureCloudinaryConfig() {
+  if (configured) return;
+  const cloudName = process.env.CLOUDINARY_CLOUD_NAME;
+  const apiKey = process.env.CLOUDINARY_API_KEY;
+  const apiSecret = process.env.CLOUDINARY_API_SECRET;
+  if (!cloudName || !apiKey || !apiSecret) {
+    throw new Error("Cloudinary credentials are not configured");
+  }
+  cloudinary.config({ cloud_name: cloudName, api_key: apiKey, api_secret: apiSecret });
+  configured = true;
+}
 
 /**
  * Upload a file buffer to Cloudinary and return the secure URL.
@@ -15,6 +23,7 @@ export async function uploadToCloudinary(
   fileType: string,
   folder = "healthlog/attachments"
 ): Promise<{ url: string; publicId: string }> {
+  ensureCloudinaryConfig();
   const resourceType = fileType.startsWith("image/") ? "image" : "raw";
 
   return new Promise((resolve, reject) => {
@@ -22,7 +31,8 @@ export async function uploadToCloudinary(
       { folder, resource_type: resourceType },
       (error, result) => {
         if (error) return reject(error);
-        resolve({ url: result!.secure_url, publicId: result!.public_id });
+        if (!result) return reject(new Error("Cloudinary returned no result"));
+        resolve({ url: result.secure_url, publicId: result.public_id });
       }
     );
     uploadStream.end(fileBuffer);
@@ -33,6 +43,7 @@ export async function uploadToCloudinary(
  * Delete a file from Cloudinary by public ID.
  */
 export async function deleteFromCloudinary(publicId: string): Promise<void> {
+  ensureCloudinaryConfig();
   await cloudinary.uploader.destroy(publicId);
 }
 

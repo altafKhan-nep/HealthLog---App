@@ -73,4 +73,8 @@ const visitSchema = new Schema<IVisit>(
   { timestamps: true }
 );
 
+visitSchema.index({ userId: 1, visitDate: -1 });
+visitSchema.index({ userId: 1, hospitalId: 1, visitDate: -1 });
+visitSchema.index({ userId: 1, status: 1 });
+
 export const Visit = model<IVisit>("Visit", visitSchema);
