@@ -6,43 +6,60 @@ import {
   FlatList,
   TouchableOpacity,
   TextInput,
+  ActivityIndicator,
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { spacing, typography, radius, ThemeColors } from "../../theme/tokens";
 import { useTheme } from "../../context/ThemeContext";
-import { apiClient } from "../../api/client";
+import { apiClient, getApiErrorMessage } from "../../api/client";
 import { Button } from "../../components/Button";
 import { ProgressBar } from "../../components/ProgressBar";
 
 export default function Step2Doctor({ navigation, route }: any) {
   const { colors } = useTheme();
   const styles = makeStyles(colors);
-  const { visitData } = route.params;
+  const { visitData = {} } = route.params || {};
   const [doctors, setDoctors] = useState<string[]>([]);
-  const [selected, setSelected] = useState(visitData?.doctorName || "");
+  const [selected, setSelected] = useState(visitData.doctorName || "");
   const [customDoctor, setCustomDoctor] = useState("");
   const [search, setSearch] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  const loadDoctors = async () => {
+    if (!visitData.hospitalId) {
+      setDoctors([]);
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    setLoadError(null);
+    try {
+      const res = await apiClient.get(`/api/hospitals/${visitData.hospitalId}/doctors`);
+      const list = Array.isArray(res.data)
+        ? res.data.filter((name: unknown): name is string => typeof name === "string" && name.trim().length > 0)
+        : [];
+      if (!Array.isArray(res.data)) throw new Error("Invalid doctors response");
+      setDoctors(list);
+    } catch (err) {
+      setLoadError(getApiErrorMessage(err, "Could not load previous doctors."));
+    } finally {
+      setLoading(false);
+    }
+  };
 
   useEffect(() => {
-    (async () => {
-      try {
-        const res = await apiClient.get(`/api/hospitals/${visitData.hospitalId}/doctors`);
-        setDoctors(res.data);
-      } catch (err) {
-        console.error(err);
-      }
-    })();
+    void loadDoctors();
   }, [visitData.hospitalId]);
 
-  const filtered = doctors.filter((d) =>
-    d.toLowerCase().includes(search.toLowerCase())
-  );
+  const query = search.trim().toLowerCase();
+  const filtered = doctors.filter((d) => d.toLowerCase().includes(query));
 
   const displayDoctor = selected || customDoctor;
 
-  const handleNext = () => {
+  const handleNext = (doctorName = displayDoctor) => {
     navigation.navigate("Step3", {
-      visitData: { ...visitData, doctorName: displayDoctor },
+      visitData: { ...visitData, doctorName: doctorName.trim() },
     });
   };
 
@@ -64,49 +81,89 @@ export default function Step2Doctor({ navigation, route }: any) {
             setCustomDoctor(text);
             setSearch(text);
           }}
+          maxLength={120}
+          autoCorrect={false}
+          returnKeyType="done"
+          accessibilityLabel="Doctor name"
         />
         {(selected || customDoctor) ? (
-          <TouchableOpacity onPress={() => { setSelected(""); setCustomDoctor(""); setSearch(""); }}>
+          <TouchableOpacity
+            onPress={() => { setSelected(""); setCustomDoctor(""); setSearch(""); }}
+            accessibilityRole="button"
+            accessibilityLabel="Clear doctor name"
+            hitSlop={8}
+          >
             <Ionicons name="close-circle" size={20} color={colors.textSecondary} />
           </TouchableOpacity>
         ) : null}
       </View>
 
-      {filtered.length > 0 && (
-        <Text style={styles.sectionTitle}>Previously visited doctors:</Text>
+      {loading ? (
+        <View style={styles.stateContainer}>
+          <ActivityIndicator color={colors.primary} />
+          <Text style={styles.stateText}>Loading previous doctors…</Text>
+        </View>
+      ) : loadError ? (
+        <View style={styles.inlineError}>
+          <Text style={styles.inlineErrorText}>{loadError}</Text>
+          <TouchableOpacity
+            onPress={() => void loadDoctors()}
+            accessibilityRole="button"
+            accessibilityLabel="Retry loading doctors"
+          >
+            <Text style={styles.retryText}>Retry</Text>
+          </TouchableOpacity>
+        </View>
+      ) : (
+        <>
+          {filtered.length > 0 && (
+            <Text style={styles.sectionTitle}>Previously visited doctors:</Text>
+          )}
+          <FlatList
+            data={filtered}
+            keyExtractor={(item) => item}
+            keyboardShouldPersistTaps="handled"
+            contentContainerStyle={styles.list}
+            ListEmptyComponent={
+              <Text style={styles.emptyText}>
+                {query
+                  ? "No matching previous doctor. You can still continue with the name you typed."
+                  : "No previous doctors at this hospital. Enter a name above or skip."}
+              </Text>
+            }
+            renderItem={({ item }) => (
+              <TouchableOpacity
+                style={[styles.chip, selected === item && styles.chipSelected]}
+                onPress={() => {
+                  if (selected === item) {
+                    setSelected("");
+                  } else {
+                    setSelected(item);
+                    setCustomDoctor("");
+                    setSearch(item);
+                  }
+                }}
+                accessibilityRole="button"
+                accessibilityState={{ selected: selected === item }}
+                accessibilityLabel={`Select ${item}`}
+              >
+                <Ionicons
+                  name={selected === item ? "checkmark-circle" : "person-outline"}
+                  size={18}
+                  color={selected === item ? colors.primary : colors.textSecondary}
+                />
+                <Text style={[styles.chipText, selected === item && styles.chipTextSelected]}>
+                  {item}
+                </Text>
+              </TouchableOpacity>
+            )}
+          />
+        </>
       )}
 
-      <FlatList
-        data={filtered}
-        keyExtractor={(item) => item}
-        contentContainerStyle={styles.list}
-        renderItem={({ item }) => (
-          <TouchableOpacity
-            style={[styles.chip, selected === item && styles.chipSelected]}
-            onPress={() => {
-              if (selected === item) {
-                setSelected("");
-              } else {
-                setSelected(item);
-                setCustomDoctor("");
-              }
-            }}
-          >
-            <Ionicons
-              name={selected === item ? "checkmark-circle" : "person-outline"}
-              size={18}
-              color={selected === item ? colors.primary : colors.textSecondary}
-            />
-            <Text style={[styles.chipText, selected === item && styles.chipTextSelected]}>
-              {item}
-            </Text>
-          </TouchableOpacity>
-        )}
-      />
-
       <View style={styles.footer}>
-        <Button title="Skip" onPress={handleNext} variant="ghost" />
-        <Button title="Next" onPress={handleNext} disabled={!displayDoctor.trim()} />
+        <Button title="Skip" onPress={() => handleNext("")} variant="ghost" />
+        <Button title="Next" onPress={() => handleNext()} disabled={!displayDoctor.trim()} />
       </View>
     </View>
   );
@@ -138,7 +195,23 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     color: colors.textSecondary,
     marginBottom: spacing.sm,
   },
-  list: { paddingBottom: spacing.md },
+  list: { paddingBottom: spacing.md, flexGrow: 1 },
+  stateContainer: {
+    flex: 1, alignItems: "center", justifyContent: "center", gap: spacing.sm,
+    paddingVertical: spacing.lg,
+  },
+  stateText: { ...typography.caption, color: colors.textSecondary, textAlign: "center" },
+  inlineError: {
+    flexDirection: "row", alignItems: "center", gap: spacing.sm,
+    backgroundColor: colors.statusErrorBg, borderRadius: radius.sm,
+    padding: spacing.sm, marginBottom: spacing.md,
+  },
+  inlineErrorText: { ...typography.caption, color: colors.statusError, flex: 1 },
+  retryText: { ...typography.caption, color: colors.statusError, fontWeight: "700" },
+  emptyText: {
+    ...typography.body, color: colors.textSecondary, textAlign: "center",
+    paddingVertical: spacing.lg, paddingHorizontal: spacing.md,
+  },
   chip: {
     flexDirection: "row",
     alignItems: "center",

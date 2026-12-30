@@ -4,11 +4,12 @@ import {
 } from "react-native";
 import { useFocusEffect, useNavigation } from "@react-navigation/native";
 import { Ionicons } from "@expo/vector-icons";
-import { colors, spacing, typography, shadow, radius, brand, ThemeColors } from "../../theme/tokens";
-import { apiClient } from "../../api/client";
+import { spacing, typography, shadow, radius, brand, ThemeColors } from "../../theme/tokens";
+import { apiClient, getApiErrorMessage } from "../../api/client";
 import { useAuth } from "../../context/AuthContext";
 import { useTheme } from "../../context/ThemeContext";
 import { ScreenHeader } from "../../components/ScreenHeader";
+import { TrendStatus } from "../../utils/trends";
 
 interface Visit {
   _id: string;
@@ -31,7 +32,7 @@ interface TrendsSummary {
   unit: string;
   referenceRange: string;
   statusLabel: string;
-  statusType: "normal" | "high" | "low";
+  statusType: TrendStatus;
   readingCount: number;
 }
 
@@ -67,11 +68,6 @@ function getGreetingIcon(h: number) {
   return "moon-outline";
 }
 
-function daysUntilExpiry(date: string) {
-  const diff = new Date(date).getTime() - Date.now();
-  return Math.ceil(diff / (1000 * 60 * 60 * 24));
-}
-
 export default function TimelineScreen() {
   const navigation = useNavigation<any>();
   const { user } = useAuth();
@@ -80,6 +76,9 @@ export default function TimelineScreen() {
   const [visits, setVisits] = useState<Visit[]>([]);
   const [trends, setTrends] = useState<TrendsSummary[]>([]);
   const [refreshing, setRefreshing] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [showAllVisits, setShowAllVisits] = useState(false);
   const [now, setNow] = useState(() => new Date());
 
   useEffect(() => {
@@ -87,25 +86,42 @@ export default function TimelineScreen() {
     return () => clearInterval(id);
   }, []);
 
-  const fetchData = async () => {
-    try {
-      const [visitsRes, trendsRes] = await Promise.all([
-        apiClient.get("/api/visits"),
-        apiClient.get("/api/trends/summary").catch(() => ({ data: [] })),
-      ]);
-      setVisits(visitsRes.data);
-      setTrends(trendsRes.data);
-    } catch (err) {
-      console.error("Failed to fetch data:", err);
+  const fetchData = useCallback(async () => {
+    const [visitsResult, trendsResult] = await Promise.allSettled([
+      apiClient.get("/api/visits"),
+      apiClient.get("/api/trends/summary"),
+    ]);
+    if (visitsResult.status === "fulfilled") {
+      setVisits(Array.isArray(visitsResult.value.data) ? visitsResult.value.data : []);
+      setError(null);
+    } else {
+      setError(getApiErrorMessage(visitsResult.reason, "Failed to load your reports."));
     }
-  };
+    if (trendsResult.status === "fulfilled") {
+      setTrends(Array.isArray(trendsResult.value.data) ? trendsResult.value.data : []);
+    }
+  }, []);
 
-  useFocusEffect(useCallback(() => { fetchData(); }, []));
+  useFocusEffect(
+    useCallback(() => {
+      let active = true;
+      setLoading(true);
+      fetchData().finally(() => {
+        if (active) setLoading(false);
+      });
+      return () => {
+        active = false;
+      };
+    }, [fetchData])
+  );
 
   const onRefresh = async () => {
     setRefreshing(true);
-    await fetchData();
-    setRefreshing(false);
+    try {
+      await fetchData();
+    } finally {
+      setRefreshing(false);
+    }
   };
 
   const thisMonth = visits.filter((v) => {
@@ -116,14 +132,16 @@ export default function TimelineScreen() {
   const uniqueHospitals = new Set(visits.map((v) => v.hospitalId?._id)).size;
 
   const latestVisit = visits[0];
-  const latestInsight = latestVisit?.extractedFields?.plainLanguageSummary;
   const latestDiagnosis = latestVisit?.extractedFields?.diagnosis;
   const latestMedication = latestVisit?.extractedFields?.medication;
 
-  const abnormalTests = trends.filter((t) => t.statusType !== "normal").slice(0, 3);
-  const normalTests = trends.filter((t) => t.statusType === "normal").slice(0, 3);
+  const abnormalTests = trends
+    .filter((t) => t.statusType === "high" || t.statusType === "low")
+    .slice(0, 3);
+  const normalTests = trends.filter((t) => t.statusType === "normal");
+  const normalTestCount = normalTests.length;
 
-  const recentVisits = visits.slice(0, 5);
+  const recentVisits = showAllVisits ? visits : visits.slice(0, 5);
 
   const firstName = user?.name?.split(" ")[0] || "User";
 
@@ -135,6 +153,34 @@ export default function TimelineScreen() {
         <View style={styles.container}>
           {/* Header */}
           <ScreenHeader title="HealthLog" />
+
+          {loading && visits.length === 0 ? (
+            <View style={[styles.stateCard, shadow.sm]}>
+              <ActivityIndicator size="large" color={colors.primary} />
+              <Text style={styles.stateText}>Loading your health overview…</Text>
+            </View>
+          ) : error && visits.length === 0 ? (
+            <View style={[styles.stateCard, shadow.sm]}>
+              <Ionicons name="cloud-offline-outline" size={36} color={colors.statusError} />
+              <Text style={styles.stateTitle}>Couldn't load your reports</Text>
+              <Text style={styles.stateText}>{error}</Text>
+              <TouchableOpacity
+                style={styles.retryButton}
+                onPress={() => {
+                  setLoading(true);
+                  fetchData().finally(() => setLoading(false));
+                }}
+              >
+                <Text style={styles.retryButtonText}>Try Again</Text>
+              </TouchableOpacity>
+            </View>
+          ) : (
+          <>
+          {error ? (
+            <View style={styles.errorBanner}>
+              <Text style={styles.errorBannerText}>{error}</Text>
+            </View>
+          ) : null}
 
           {/* Greeting Card */}
           <View style={[styles.greetingCard, shadow.sm]}>
@@ -229,15 +275,35 @@ export default function TimelineScreen() {
                 </View>
                 <Ionicons name="chevron-forward" size={18} color={colors.border} />
               </TouchableOpacity>
+            ) : latestVisit?.status === "failed" ? (
+              <View style={[styles.insightProcessing, shadow.sm]}>
+                <View style={[styles.insightProcessingIcon, { backgroundColor: colors.statusErrorBg }]}>
+                  <Ionicons name="alert-circle-outline" size={22} color={colors.statusError} />
+                </View>
+                <View style={styles.insightEmptyContent}>
+                  <Text style={styles.insightEmptyTitle}>Report processing failed</Text>
+                  <Text style={styles.insightEmptyText}>
+                    Open the visit to view the uploaded file or try uploading a clearer copy.
+                  </Text>
+                </View>
+              </View>
             ) : !latestDiagnosis && !latestMedication && abnormalTests.length === 0 ? (
               <View style={[styles.insightProcessing, shadow.sm]}>
                 <View style={styles.insightProcessingIcon}>
-                  <ActivityIndicator size="small" color={colors.primary} />
+                  {latestVisit?.status === "processing" ? (
+                    <ActivityIndicator size="small" color={colors.primary} />
+                  ) : (
+                    <Ionicons name="sparkles-outline" size={22} color={colors.primary} />
+                  )}
                 </View>
                 <View style={styles.insightEmptyContent}>
-                  <Text style={styles.insightEmptyTitle}>Analyzing your report</Text>
+                  <Text style={styles.insightEmptyTitle}>
+                    {latestVisit?.status === "processing" ? "Analyzing your report" : "No AI summary available"}
+                  </Text>
                   <Text style={styles.insightEmptyText}>
-                    AI is processing your latest report. Check back shortly for your health summary.
+                    {latestVisit?.status === "processing"
+                      ? "AI is processing your latest report. Check back shortly for your health summary."
+                      : "This report has no diagnosis or medication to summarize. You can still view its details."}
                   </Text>
                 </View>
               </View>
@@ -291,11 +357,11 @@ export default function TimelineScreen() {
                   </View>
                 )}
 
-                {abnormalTests.length === 0 && normalTests.length > 0 && (
+                {abnormalTests.length === 0 && normalTestCount > 0 && (
                   <View style={[styles.okCard, shadow.sm]}>
                     <Ionicons name="checkmark-circle" size={20} color={colors.statusReady} />
                     <Text style={styles.okText}>
-                      All {normalTests.length} tracked tests are within normal range
+                      All {normalTestCount} tracked {normalTestCount === 1 ? "test is" : "tests are"} within normal range
                     </Text>
                   </View>
                 )}
@@ -342,8 +408,11 @@ export default function TimelineScreen() {
             <View style={styles.sectionHeader}>
               <Text style={styles.sectionTitle}>Recent Reports</Text>
               {visits.length > 5 && (
-                <TouchableOpacity onPress={() => navigation.navigate("Hospitals")}>
-                  <Text style={styles.viewAll}>View All</Text>
+                <TouchableOpacity
+                  onPress={() => setShowAllVisits((prev) => !prev)}
+                  accessibilityRole="button"
+                >
+                  <Text style={styles.viewAll}>{showAllVisits ? "Show Less" : "View All"}</Text>
                 </TouchableOpacity>
               )}
             </View>
@@ -383,18 +452,21 @@ export default function TimelineScreen() {
                           styles.statusBadge,
                           visit.status === "ready" && styles.statusReady,
                           visit.status === "processing" && styles.statusProcessing,
+                          visit.status === "failed" && styles.statusFailed,
                         ]}>
                           <View style={[
                             styles.statusDot,
                             visit.status === "ready" && styles.dotReady,
                             visit.status === "processing" && styles.dotProcessing,
+                            visit.status === "failed" && styles.dotFailed,
                           ]} />
                           <Text style={[
                             styles.statusText,
                             visit.status === "ready" && styles.textReady,
                             visit.status === "processing" && styles.textProcessing,
+                            visit.status === "failed" && styles.textFailed,
                           ]}>
-                            {visit.status === "ready" ? "Ready" : "Processing"}
+                            {visit.status === "ready" ? "Ready" : visit.status === "failed" ? "Failed" : "Processing"}
                           </Text>
                         </View>
                       </View>
@@ -416,12 +488,21 @@ export default function TimelineScreen() {
               })
             )}
           </View>
+          </>
+          )}
 
           <View style={{ height: 100 }} />
         </View>
       }
       contentContainerStyle={{ flexGrow: 1 }}
-      refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
+      refreshControl={
+        <RefreshControl
+          refreshing={refreshing}
+          onRefresh={onRefresh}
+          tintColor={colors.primary}
+          colors={[colors.primary]}
+        />
+      }
       showsVerticalScrollIndicator={false}
     />
   );
@@ -600,4 +681,23 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   statusText: { ...typography.caption, fontWeight: "600" },
   textReady: { color: colors.statusReady },
   textProcessing: { color: colors.statusProcessing },
+  statusFailed: { backgroundColor: colors.statusErrorBg },
+  dotFailed: { backgroundColor: colors.statusError },
+  textFailed: { color: colors.statusError },
+  stateCard: {
+    backgroundColor: colors.surface, borderRadius: radius.card, padding: spacing.xl,
+    alignItems: "center", borderWidth: 1, borderColor: colors.border,
+  },
+  stateTitle: { ...typography.bodyMedium, color: colors.textPrimary, marginTop: spacing.md },
+  stateText: { ...typography.body, color: colors.textSecondary, textAlign: "center", marginTop: spacing.sm },
+  retryButton: {
+    marginTop: spacing.md, backgroundColor: colors.primary, borderRadius: radius.sm,
+    paddingVertical: spacing.sm, paddingHorizontal: spacing.lg,
+  },
+  retryButtonText: { ...typography.label, color: colors.textInverse },
+  errorBanner: {
+    backgroundColor: colors.statusErrorBg, borderRadius: radius.sm, padding: spacing.sm,
+    marginBottom: spacing.md,
+  },
+  errorBannerText: { ...typography.caption, color: colors.statusError },
 });

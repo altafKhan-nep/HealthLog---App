@@ -69,23 +69,40 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     (async () => {
-      const [savedToken, savedUser] = await Promise.all([
-        getToken(),
-        AsyncStorage.getItem(USER_KEY),
-      ]);
-      if (savedToken && savedUser) {
-        setTokenState(savedToken);
-        setUser(JSON.parse(savedUser));
-        apiClient.defaults.headers.common.Authorization = `Bearer ${savedToken}`;
+      try {
+        const [savedToken, savedUser] = await Promise.all([
+          getToken(),
+          AsyncStorage.getItem(USER_KEY),
+        ]);
+        if (savedToken && savedUser) {
+          const parsed = JSON.parse(savedUser) as User;
+          if (!parsed || typeof parsed.id !== "string" || !parsed.email) {
+            throw new Error("Stored session is invalid");
+          }
+          setTokenState(savedToken);
+          setUser(parsed);
+          apiClient.defaults.headers.common.Authorization = `Bearer ${savedToken}`;
+        }
+      } catch {
+        await clearToken().catch(() => {});
+        await AsyncStorage.removeItem(USER_KEY).catch(() => {});
+        delete apiClient.defaults.headers.common.Authorization;
+        setTokenState(null);
+        setUser(null);
+      } finally {
+        setIsLoading(false);
       }
-      setIsLoading(false);
     })();
   }, []);
 
   const signIn = async (email: string, password: string) => {
     try {
       const res = await apiClient.post("/api/auth/login", { email, password });
-      const { token: newToken, user: newUser } = res.data;
+      const newToken = res.data?.token;
+      const newUser = res.data?.user;
+      if (typeof newToken !== "string" || !newToken || !newUser?.id) {
+        return { error: "Unexpected server response. Please try again." };
+      }
       await setToken(newToken);
       await AsyncStorage.setItem(USER_KEY, JSON.stringify(newUser));
       apiClient.defaults.headers.common.Authorization = `Bearer ${newToken}`;
@@ -100,7 +117,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const signUp = async (name: string, email: string, password: string) => {
     try {
       const res = await apiClient.post("/api/auth/signup", { name, email, password });
-      const { token: newToken, user: newUser } = res.data;
+      const newToken = res.data?.token;
+      const newUser = res.data?.user;
+      if (typeof newToken !== "string" || !newToken || !newUser?.id) {
+        return { error: "Unexpected server response. Please try again." };
+      }
       await setToken(newToken);
       await AsyncStorage.setItem(USER_KEY, JSON.stringify(newUser));
       apiClient.defaults.headers.common.Authorization = `Bearer ${newToken}`;
@@ -113,18 +134,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   };
 
   const signOut = async () => {
-    await clearToken();
-    await AsyncStorage.removeItem(USER_KEY);
     delete apiClient.defaults.headers.common.Authorization;
     setTokenState(null);
     setUser(null);
+    await Promise.allSettled([clearToken(), AsyncStorage.removeItem(USER_KEY)]);
   };
 
   const updateUser = async (updates: Partial<User>) => {
     if (!user) return;
     const updatedUser = { ...user, ...updates };
     setUser(updatedUser);
-    await AsyncStorage.setItem(USER_KEY, JSON.stringify(updatedUser));
+    await AsyncStorage.setItem(USER_KEY, JSON.stringify(updatedUser)).catch(() => {});
   };
 
   return (

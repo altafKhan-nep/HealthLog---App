@@ -318,7 +318,7 @@ async function processReport(visitId: string, fileUrl: string, fileType: string,
   const finalize = async (extractedFields: unknown, doctorName?: string) => {
     const update: Record<string, unknown> = { $set: { extractedFields, status: "ready" } };
     if (doctorName) (update.$set as Record<string, unknown>).doctorName = doctorName;
-    await Visit.findByIdAndUpdate(visitId, update, { new: true });
+    await Visit.findByIdAndUpdate(visitId, update, { returnDocument: "after" });
   };
 
   try {

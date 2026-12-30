@@ -6,12 +6,12 @@ import {
   FlatList,
   TouchableOpacity,
   TextInput,
-  Alert,
+  ActivityIndicator,
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { spacing, typography, radius, ThemeColors } from "../../theme/tokens";
 import { useTheme } from "../../context/ThemeContext";
-import { apiClient } from "../../api/client";
+import { apiClient, getApiErrorMessage } from "../../api/client";
 import { Button } from "../../components/Button";
 import { ProgressBar } from "../../components/ProgressBar";
 import { Input } from "../../components/Input";
@@ -33,49 +33,79 @@ export default function Step1SelectHospital({ navigation, route }: any) {
   const [showAddNew, setShowAddNew] = useState(false);
   const [newName, setNewName] = useState("");
   const [newLocation, setNewLocation] = useState("");
-
-  useEffect(() => {
-    fetchHospitals();
-  }, []);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [adding, setAdding] = useState(false);
+  const [addError, setAddError] = useState<string | null>(null);
 
   const fetchHospitals = async () => {
+    setLoading(true);
+    setLoadError(null);
     try {
       const res = await apiClient.get("/api/hospitals");
+      if (!Array.isArray(res.data)) throw new Error("Invalid hospital list");
       setHospitals(res.data);
     } catch (err) {
-      console.error(err);
+      setLoadError(getApiErrorMessage(err, "Could not load hospitals."));
+    } finally {
+      setLoading(false);
     }
   };
 
+  useEffect(() => {
+    void fetchHospitals();
+  }, []);
+
   const addNewHospital = async () => {
-    if (!newName.trim()) return;
+    const name = newName.trim();
+    const location = newLocation.trim();
+    if (!name) {
+      setAddError("Hospital name is required.");
+      return;
+    }
+    if (name.length > 120 || location.length > 200) {
+      setAddError("Hospital name or location is too long.");
+      return;
+    }
+    if (adding) return;
+    setAdding(true);
+    setAddError(null);
     try {
       const res = await apiClient.post("/api/hospitals", {
-        name: newName.trim(),
-        location: newLocation.trim(),
+        name,
+        location,
       });
-      setHospitals([res.data, ...hospitals]);
-      setSelectedId(res.data._id);
+      const created = res.data as Hospital;
+      if (!created?._id) throw new Error("Invalid hospital response");
+      setHospitals((prev) => [created, ...prev]);
+      setSelectedId(created._id);
       setShowAddNew(false);
       setNewName("");
       setNewLocation("");
-    } catch (err: any) {
-      Alert.alert("Error", err.response?.data?.error || "Failed to add hospital");
+    } catch (err) {
+      setAddError(getApiErrorMessage(err, "Failed to add hospital"));
+    } finally {
+      setAdding(false);
     }
   };
 
+  const query = search.trim().toLowerCase();
   const filtered = hospitals.filter(
     (h) =>
-      h.name.toLowerCase().includes(search.toLowerCase()) ||
-      h.location.toLowerCase().includes(search.toLowerCase())
+      (h.name || "").toLowerCase().includes(query) ||
+      (h.location || "").toLowerCase().includes(query)
   );
 
   const selectedHospital = hospitals.find((h) => h._id === selectedId);
 
   const handleNext = () => {
-    if (!selectedId) return;
+    if (!selectedId || !selectedHospital) return;
     navigation.navigate("Step2", {
-      visitData: { ...visitData, hospitalId: selectedId, hospitalName: selectedHospital?.name },
+      visitData: {
+        ...visitData,
+        hospitalId: selectedId,
+        hospitalName: selectedHospital.name,
+      },
     });
   };
 
@@ -92,13 +122,39 @@ export default function Step1SelectHospital({ navigation, route }: any) {
           placeholderTextColor={colors.textSecondary}
           value={search}
           onChangeText={setSearch}
+          maxLength={100}
+          autoCorrect={false}
+          autoCapitalize="none"
+          returnKeyType="search"
+          accessibilityLabel="Search hospitals"
         />
       </View>
 
+      {loading ? (
+        <View style={styles.stateContainer}>
+          <ActivityIndicator size="large" color={colors.primary} />
+          <Text style={styles.stateText}>Loading hospitals…</Text>
+        </View>
+      ) : loadError ? (
+        <View style={styles.stateContainer}>
+          <Ionicons name="cloud-offline-outline" size={40} color={colors.statusError} />
+          <Text style={styles.stateText}>{loadError}</Text>
+          <Button title="Retry" onPress={() => void fetchHospitals()} style={styles.retryButton} />
+        </View>
+      ) : (
       <FlatList
         data={filtered}
         keyExtractor={(item) => item._id}
         contentContainerStyle={styles.list}
+        keyboardShouldPersistTaps="handled"
+        ListEmptyComponent={
+          <View style={styles.emptyList}>
+            <Ionicons name="business-outline" size={32} color={colors.textSecondary} />
+            <Text style={styles.emptyListText}>
+              {query ? `No hospitals match "${search.trim()}"` : "No hospitals yet. Add one below."}
+            </Text>
+          </View>
+        }
         renderItem={({ item }) => (
           <TouchableOpacity
             style={[
@@ -107,6 +163,9 @@ export default function Step1SelectHospital({ navigation, route }: any) {
             ]}
             onPress={() => setSelectedId(item._id)}
             activeOpacity={0.7}
+            accessibilityRole="button"
+            accessibilityState={{ selected: selectedId === item._id }}
+            accessibilityLabel={`Select ${item.name}${item.location ? `, ${item.location}` : ""}`}
           >
             <View style={styles.hospitalIcon}>
               <Ionicons name="business-outline" size={20} color={colors.primary} />
@@ -125,23 +184,50 @@ export default function Step1SelectHospital({ navigation, route }: any) {
         ListFooterComponent={
           showAddNew ? (
             <View style={styles.addNewForm}>
+              {addError && (
+                <View style={styles.inlineError}>
+                  <Ionicons name="alert-circle-outline" size={16} color={colors.statusError} />
+                  <Text style={styles.inlineErrorText}>{addError}</Text>
+                </View>
+              )}
               <Input
                 label="Hospital Name"
                 placeholder="Enter name"
                 value={newName}
-                onChangeText={setNewName}
+                onChangeText={(text) => {
+                  setNewName(text);
+                  if (addError) setAddError(null);
+                }}
+                maxLength={120}
+                editable={!adding}
+                autoCapitalize="words"
               />
               <Input
                 label="Location (optional)"
                 placeholder="City or address"
                 value={newLocation}
                 onChangeText={setNewLocation}
+                maxLength={200}
+                editable={!adding}
               />
               <View style={styles.addNewButtons}>
-                <Button title="Add" onPress={addNewHospital} style={styles.addBtn} />
+                <Button
+                  title={adding ? "Adding..." : "Add"}
+                  onPress={() => void addNewHospital()}
+                  loading={adding}
+                  disabled={adding || !newName.trim()}
+                  style={styles.addBtn}
+                />
                 <Button
                   title="Cancel"
-                  onPress={() => setShowAddNew(false)}
+                  onPress={() => {
+                    if (adding) return;
+                    setShowAddNew(false);
+                    setAddError(null);
+                    setNewName("");
+                    setNewLocation("");
+                  }}
+                  disabled={adding}
                   variant="ghost"
                   style={styles.cancelBtn}
                 />
@@ -150,7 +236,12 @@ export default function Step1SelectHospital({ navigation, route }: any) {
           ) : (
             <TouchableOpacity
               style={styles.addRow}
-              onPress={() => setShowAddNew(true)}
+              onPress={() => {
+                setShowAddNew(true);
+                setAddError(null);
+              }}
+              accessibilityRole="button"
+              accessibilityLabel="Add a new hospital or clinic"
             >
               <Ionicons name="add-circle-outline" size={22} color={colors.primary} />
               <Text style={styles.addText}>Add a new hospital or clinic</Text>
@@ -158,11 +249,12 @@ export default function Step1SelectHospital({ navigation, route }: any) {
           )
         }
       />
+      )}
 
       <Button
         title="Next"
         onPress={handleNext}
-        disabled={!selectedId}
+        disabled={!selectedId || !selectedHospital || loading}
         style={styles.nextButton}
       />
     </View>
@@ -200,6 +292,28 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   list: {
     paddingBottom: spacing.md,
   },
+  stateContainer: {
+    flex: 1, alignItems: "center", justifyContent: "center",
+    paddingVertical: spacing.xl, paddingHorizontal: spacing.lg,
+  },
+  stateText: {
+    ...typography.body, color: colors.textSecondary, textAlign: "center",
+    marginTop: spacing.sm,
+  },
+  retryButton: { marginTop: spacing.md, minWidth: 140 },
+  emptyList: {
+    alignItems: "center", justifyContent: "center", paddingVertical: spacing.xl,
+    paddingHorizontal: spacing.lg, gap: spacing.sm,
+  },
+  emptyListText: {
+    ...typography.body, color: colors.textSecondary, textAlign: "center",
+  },
+  inlineError: {
+    flexDirection: "row", alignItems: "center", gap: spacing.xs,
+    backgroundColor: colors.statusErrorBg, borderRadius: radius.sm,
+    padding: spacing.sm, marginBottom: spacing.md,
+  },
+  inlineErrorText: { ...typography.caption, color: colors.statusError, flex: 1 },
   hospitalRow: {
     flexDirection: "row",
     alignItems: "center",

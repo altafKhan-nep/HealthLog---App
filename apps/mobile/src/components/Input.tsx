@@ -1,6 +1,6 @@
 import React from "react";
 import { View, Text, TextInput, StyleSheet, TextInputProps, ViewStyle } from "react-native";
-import { colors, spacing, radius, typography, ThemeColors } from "../theme/tokens";
+import { spacing, radius, typography, ThemeColors } from "../theme/tokens";
 import { useTheme } from "../context/ThemeContext";
 
 interface InputProps extends TextInputProps {
@@ -18,9 +18,12 @@ export function Input({ label, error, containerStyle, ...props }: InputProps) {
       <TextInput
         style={[styles.input, error ? styles.inputError : undefined]}
         placeholderTextColor={colors.textSecondary}
+        accessibilityLabel={props.accessibilityLabel ?? label}
         {...props}
       />
-      {error ? <Text style={styles.error}>{error}</Text> : null}
+      {error ? (
+        <Text style={styles.error} accessibilityLiveRegion="polite">{error}</Text>
+      ) : null}
     </View>
   );
 }

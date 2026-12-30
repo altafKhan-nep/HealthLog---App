@@ -24,17 +24,40 @@ export default function LoginScreen({ navigation }: any) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
+  const [emailError, setEmailError] = useState<string | undefined>();
+  const [passwordError, setPasswordError] = useState<string | undefined>();
 
   const handleLogin = async () => {
-    if (!email.trim() || !password.trim()) {
-      Alert.alert("Missing fields", "Please enter email and password");
-      return;
+    if (loading) return;
+    const normalizedEmail = email.trim().toLowerCase();
+    let invalid = false;
+    if (!normalizedEmail) {
+      setEmailError("Email is required.");
+      invalid = true;
+    } else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+      setEmailError("Enter a valid email address.");
+      invalid = true;
+    } else {
+      setEmailError(undefined);
     }
+    if (!password) {
+      setPasswordError("Password is required.");
+      invalid = true;
+    } else {
+      setPasswordError(undefined);
+    }
+    if (invalid) return;
+
     setLoading(true);
-    const result = await signIn(email.trim(), password);
-    setLoading(false);
-    if (result.error) {
-      Alert.alert("Login Failed", result.error);
+    try {
+      const result = await signIn(normalizedEmail, password);
+      if (result.error) {
+        Alert.alert("Login Failed", result.error);
+      }
+    } catch {
+      Alert.alert("Login Failed", "Something went wrong. Please try again.");
+    } finally {
+      setLoading(false);
     }
   };
 
@@ -45,7 +68,14 @@ export default function LoginScreen({ navigation }: any) {
         style={styles.container}
       >
         <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
-          <TouchableOpacity onPress={() => navigation.goBack()} style={styles.back}>
+          <TouchableOpacity
+            onPress={() => navigation.goBack()}
+            style={styles.back}
+            disabled={loading}
+            accessibilityRole="button"
+            accessibilityLabel="Go back"
+            hitSlop={8}
+          >
             <Ionicons name="arrow-back" size={24} color={colors.textPrimary} />
           </TouchableOpacity>
 
@@ -61,21 +91,41 @@ export default function LoginScreen({ navigation }: any) {
               label="Email"
               placeholder="you@example.com"
               value={email}
-              onChangeText={setEmail}
+              onChangeText={(text) => {
+                setEmail(text);
+                if (emailError) setEmailError(undefined);
+              }}
+              error={emailError}
               keyboardType="email-address"
               autoCapitalize="none"
+              autoCorrect={false}
+              autoComplete="email"
+              textContentType="emailAddress"
+              maxLength={254}
+              editable={!loading}
             />
             <Input
               label="Password"
               placeholder="Your password"
               value={password}
-              onChangeText={setPassword}
+              onChangeText={(text) => {
+                setPassword(text);
+                if (passwordError) setPasswordError(undefined);
+              }}
+              error={passwordError}
               secureTextEntry
               autoCapitalize="none"
+              autoCorrect={false}
+              autoComplete="password"
+              textContentType="password"
+              maxLength={128}
+              editable={!loading}
+              returnKeyType="done"
+              onSubmitEditing={() => void handleLogin()}
             />
             <Button
               title="Sign In"
-              onPress={handleLogin}
+              onPress={() => void handleLogin()}
               loading={loading}
               style={styles.submit}
             />
@@ -84,6 +134,9 @@ export default function LoginScreen({ navigation }: any) {
           <TouchableOpacity
             style={styles.signupLink}
             onPress={() => navigation.navigate("SignUp")}
+            disabled={loading}
+            accessibilityRole="button"
+            accessibilityLabel="Create a new account"
           >
             <Text style={styles.signupText}>
               Don't have an account? <Text style={styles.signupBold}>Create one</Text>

@@ -1,15 +1,14 @@
-import React, { useState, useRef, useCallback } from "react";
+import React, { useState, useRef } from "react";
 import {
-  View, Text, StyleSheet, FlatList, Image, TouchableOpacity, Dimensions, Animated,
-  Linking, StatusBar, Alert, ActivityIndicator,
+  View, Text, StyleSheet, FlatList, TouchableOpacity, Animated,
+  Linking, StatusBar, Alert, ActivityIndicator, useWindowDimensions,
 } from "react-native";
 import { WebView } from "react-native-webview";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import { spacing, typography, radius, ThemeColors } from "../../theme/tokens";
 import { useTheme } from "../../context/ThemeContext";
-import { apiClient } from "../../api/client";
-
-const { width: SCREEN_W, height: SCREEN_H } = Dimensions.get("window");
+import { apiClient, getApiErrorMessage } from "../../api/client";
 
 interface Attachment {
   _id?: string;
@@ -26,50 +25,76 @@ interface Attachment {
 export default function ReportViewerScreen({ navigation, route }: any) {
   const { colors } = useTheme();
   const styles = makeStyles(colors);
-  const { attachments, initialIndex = 0, visitId } = route.params;
-  const [currentIndex, setCurrentIndex] = useState(initialIndex);
-  const [localAttachments, setLocalAttachments] = useState<Attachment[]>(attachments);
+  const insets = useSafeAreaInsets();
+  const { width: screenW, height: screenH } = useWindowDimensions();
+  const {
+    attachments = [],
+    initialIndex = 0,
+    visitId,
+    canDelete = true,
+  } = route.params || {};
+  const initialAttachments: Attachment[] = Array.isArray(attachments) ? attachments : [];
+  const safeInitialIndex: number =
+    Number.isInteger(initialIndex) && initialIndex >= 0 && initialIndex < initialAttachments.length
+      ? initialIndex
+      : 0;
+  const [currentIndex, setCurrentIndex] = useState<number>(safeInitialIndex);
+  const [localAttachments, setLocalAttachments] = useState<Attachment[]>(initialAttachments);
+  const [deleting, setDeleting] = useState(false);
   const flatListRef = useRef<FlatList>(null);
 
   const onViewableItemsChanged = useRef(({ viewableItems }: any) => {
-    if (viewableItems.length > 0) {
+    if (viewableItems.length > 0 && typeof viewableItems[0].index === "number") {
       setCurrentIndex(viewableItems[0].index);
     }
   }).current;
 
   const viewabilityConfig = useRef({ viewAreaCoveragePercentThreshold: 50 }).current;
 
-  const handleDelete = useCallback(
-    (item: Attachment) => {
-      if (!visitId || typeof item.index !== "number") return;
-      Alert.alert(
-        "Delete this report?",
-        "Are you sure you want to delete this document? This cannot be undone.",
-        [
-          { text: "Cancel", style: "cancel" },
-          {
-            text: "Delete",
-            style: "destructive",
-            onPress: async () => {
-              try {
-                await apiClient.delete(`/api/visits/${visitId}/attachments/${item.index}`);
-                const next = localAttachments.filter((a) => a._index !== item._index);
-                setLocalAttachments(next);
-                if (next.length === 0) {
-                  navigation.goBack();
-                } else if (currentIndex >= next.length) {
-                  setCurrentIndex(Math.max(0, next.length - 1));
-                }
-              } catch (err: any) {
-                Alert.alert("Error", err.response?.data?.error || "Failed to delete document");
+  const handleDelete = (item: Attachment) => {
+    if (deleting || !visitId || typeof item.index !== "number") return;
+    Alert.alert(
+      "Delete this report file?",
+      "Are you sure you want to delete this document? This cannot be undone.",
+      [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "Delete",
+          style: "destructive",
+          onPress: async () => {
+            setDeleting(true);
+            try {
+              await apiClient.delete(`/api/visits/${visitId}/attachments/${item.index}`);
+              const next = localAttachments.filter((_, idx) => idx !== item.index);
+              setLocalAttachments(next);
+              if (next.length === 0) {
+                navigation.goBack();
+              } else {
+                setCurrentIndex((current) => Math.min(current, next.length - 1));
               }
-            },
+            } catch (err) {
+              Alert.alert("Error", getApiErrorMessage(err, "Failed to delete document"));
+            } finally {
+              setDeleting(false);
+            }
           },
-        ]
-      );
-    },
-    [visitId, localAttachments, currentIndex, navigation]
-  );
+        },
+      ]
+    );
+  };
+
+  const openInSystem = async (url: string) => {
+    try {
+      const supported = await Linking.canOpenURL(url);
+      if (!supported) {
+        Alert.alert("Cannot open", "No app is available to open this document.");
+        return;
+      }
+      await Linking.openURL(url);
+    } catch {
+      Alert.alert("Cannot open", "Could not open this document.");
+    }
+  };
 
   const filename = (item: Attachment) =>
     item.name || (item.fileType?.includes("pdf") ? "PDF Document" : "Report Image");
@@ -88,20 +113,15 @@ export default function ReportViewerScreen({ navigation, route }: any) {
     return d.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
   };
 
-  const renderItem = ({ item, index }: { item: Attachment; index: number }) => {
-    const isPDF = item.fileType?.includes("pdf");
-
-    // Embed PDF via Google Docs viewer (public URL, works without native build)
-    const pdfSrc = encodeURIComponent(item.fileUrl);
-    const HTML = `<!DOCTYPE html><html><head>
-      <style>html,body{margin:0;padding:0;height:100%;width:100%;overflow:hidden;background:#fff;}
-      iframe{width:100%;height:100%;border:0;}</style></head>
-      <body><iframe src="https://docs.google.com/viewer?url=${pdfSrc}&embedded=true"></iframe></body></html>`;
+  const renderItem = ({ item }: { item: Attachment; index: number }) => {
+    const isPDF = item.fileType?.toLowerCase().includes("pdf");
+    const canDeleteItem =
+      canDelete && Boolean(visitId) && typeof item.index === "number" && !deleting;
 
     return (
-      <View style={styles.page}>
+      <View style={[styles.page, { width: screenW }]}>
         {isPDF ? (
-          <View style={styles.pdfContainer}>
+          <View style={[styles.pdfContainer, { width: screenW }]}>
             <View style={styles.reportCard}>
               <View style={styles.reportCardHeader}>
                 <View style={styles.reportIconWrap}>
@@ -111,32 +131,44 @@ export default function ReportViewerScreen({ navigation, route }: any) {
                   <Text style={styles.reportTitle} numberOfLines={1}>
                     {filename(item)}
                   </Text>
-                  <Text style={styles.reportSubtitle}>{isPDF ? "PDF document" : "Image"}</Text>
+                  <Text style={styles.reportSubtitle}>PDF document</Text>
                 </View>
-                <TouchableOpacity
-                  onPress={() => handleDelete({ ...item, index })}
-                  style={styles.deleteBtn}
-                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                >
-                  <Ionicons name="trash-outline" size={22} color={colors.statusError} />
-                </TouchableOpacity>
+                {canDeleteItem && (
+                  <TouchableOpacity
+                    onPress={() => handleDelete({ ...item, index: item.index })}
+                    style={styles.deleteBtn}
+                    disabled={deleting}
+                    accessibilityRole="button"
+                    accessibilityLabel="Delete this PDF"
+                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                  >
+                    {deleting ? (
+                      <ActivityIndicator size="small" color={colors.statusError} />
+                    ) : (
+                      <Ionicons name="trash-outline" size={22} color={colors.statusError} />
+                    )}
+                  </TouchableOpacity>
+                )}
               </View>
               <View style={styles.reportMetaRow}>
                 <View style={styles.reportMetaItem}>
-                  <Ionicons name="document-outline" size={14} color={colors.textInverse} />
+                  <Ionicons name="document-outline" size={14} color={colors.darkText} />
                   <Text style={styles.reportMetaText}>{formatFileSize(item.size)}</Text>
                 </View>
                 <View style={styles.reportMetaItem}>
-                  <Ionicons name="calendar-outline" size={14} color={colors.textInverse} />
+                  <Ionicons name="calendar-outline" size={14} color={colors.darkText} />
                   <Text style={styles.reportMetaText}>{formatDate(item.createdAt)}</Text>
                 </View>
               </View>
             </View>
             <WebView
-              source={{ html: HTML }}
-              originWhitelist={["*"]}
-              javaScriptEnabled
-              domStorageEnabled
+              source={{ uri: item.fileUrl }}
+              originWhitelist={["http://*", "https://*"]}
+              javaScriptEnabled={false}
+              domStorageEnabled={false}
+              allowFileAccess={false}
+              allowFileAccessFromFileURLs={false}
+              allowUniversalAccessFromFileURLs={false}
               style={styles.webview}
               startInLoadingState
               renderLoading={() => (
@@ -145,17 +177,50 @@ export default function ReportViewerScreen({ navigation, route }: any) {
                   <Text style={styles.pdfLoadingText}>Loading PDF…</Text>
                 </View>
               )}
+              renderError={() => (
+                <View style={styles.pdfLoading}>
+                  <Ionicons name="document-text-outline" size={32} color={colors.textSecondary} />
+                  <Text style={styles.pdfLoadingText}>
+                    This PDF cannot be shown inline. Open it using the button below.
+                  </Text>
+                </View>
+              )}
             />
             <TouchableOpacity
               style={styles.pdfOpenBrowser}
-              onPress={() => Linking.openURL(item.fileUrl)}
+              onPress={() => void openInSystem(item.fileUrl)}
+              accessibilityRole="button"
+              accessibilityLabel="Open PDF in another app"
             >
               <Ionicons name="open-outline" size={16} color={colors.primary} />
-              <Text style={styles.pdfOpenBrowserText}>Open PDF in browser</Text>
+              <Text style={styles.pdfOpenBrowserText}>Open PDF</Text>
             </TouchableOpacity>
           </View>
         ) : (
-          <ZoomableImage uri={item.fileUrl} />
+          <>
+            {canDeleteItem && (
+              <View style={styles.imageActions}>
+                <TouchableOpacity
+                  onPress={() => handleDelete({ ...item, index: item.index })}
+                  style={styles.deleteBtn}
+                  disabled={deleting}
+                  accessibilityRole="button"
+                  accessibilityLabel="Delete this image"
+                >
+                  {deleting ? (
+                    <ActivityIndicator size="small" color={colors.statusError} />
+                  ) : (
+                    <Ionicons name="trash-outline" size={22} color={colors.statusError} />
+                  )}
+                </TouchableOpacity>
+              </View>
+            )}
+            <ZoomableImage
+              uri={item.fileUrl}
+              width={screenW}
+              height={Math.max(240, screenH * 0.68)}
+            />
+          </>
         )}
       </View>
     );
@@ -165,52 +230,72 @@ export default function ReportViewerScreen({ navigation, route }: any) {
     <View style={styles.container}>
       <StatusBar barStyle="light-content" backgroundColor="#000" />
 
-      {/* Header */}
-      <View style={styles.header}>
-        <TouchableOpacity onPress={() => navigation.goBack()} style={styles.closeBtn}>
+      <View style={[styles.header, { paddingTop: insets.top + spacing.sm }]}>
+        <TouchableOpacity
+          onPress={() => navigation.goBack()}
+          style={styles.closeBtn}
+          accessibilityRole="button"
+          accessibilityLabel="Close report viewer"
+        >
           <Ionicons name="close" size={28} color={colors.textInverse} />
         </TouchableOpacity>
         <Text style={styles.headerTitle}>
-          {currentIndex + 1} / {localAttachments.length}
+          {localAttachments.length > 0 ? `${Math.min(currentIndex + 1, localAttachments.length)} / ${localAttachments.length}` : "Report files"}
         </Text>
         <View style={styles.closeBtn} />
       </View>
 
-      {/* Swiper */}
-      <FlatList
-        ref={flatListRef}
-        data={localAttachments.map((a, i) => ({ ...a, _index: i }))}
-        renderItem={renderItem}
-        keyExtractor={(item, i) => `${item._index}-${i}`}
-        horizontal
-        pagingEnabled
-        showsHorizontalScrollIndicator={false}
-        onViewableItemsChanged={onViewableItemsChanged}
-        viewabilityConfig={viewabilityConfig}
-        initialScrollIndex={initialIndex}
-        getItemLayout={(_, index) => ({
-          length: SCREEN_W,
-          offset: SCREEN_W * index,
-          index,
-        })}
-      />
+      {localAttachments.length === 0 ? (
+        <View style={styles.emptyState}>
+          <Ionicons name="document-outline" size={48} color={colors.darkTextMuted} />
+          <Text style={styles.emptyText}>No report files to display.</Text>
+        </View>
+      ) : (
+        <View style={styles.viewerBody}>
+          <FlatList
+            key={`viewer-${screenW}-${localAttachments.length}`}
+            ref={flatListRef}
+            data={localAttachments.map((a, i) => ({ ...a, _index: i }))}
+            renderItem={renderItem}
+            keyExtractor={(item, i) => `${item._index}-${i}`}
+            horizontal
+            pagingEnabled
+            showsHorizontalScrollIndicator={false}
+            onViewableItemsChanged={onViewableItemsChanged}
+            viewabilityConfig={viewabilityConfig}
+            initialScrollIndex={Math.min(currentIndex, localAttachments.length - 1)}
+            getItemLayout={(_, index) => ({
+              length: screenW,
+              offset: screenW * index,
+              index,
+            })}
+            onScrollToIndexFailed={(info) => {
+              setTimeout(() => {
+                flatListRef.current?.scrollToIndex({
+                  index: info.index,
+                  animated: false,
+                });
+              }, 100);
+            }}
+          />
 
-      {/* Dots */}
-      {localAttachments.length > 1 && (
-        <View style={styles.dots}>
-          {localAttachments.map((_: any, i: number) => (
-            <View
-              key={i}
-              style={[styles.dot, i === currentIndex && styles.dotActive]}
-            />
-          ))}
+          {localAttachments.length > 1 && (
+            <View style={[styles.dots, { paddingBottom: insets.bottom + spacing.md }]}>
+              {localAttachments.map((_: any, i: number) => (
+                <View
+                  key={i}
+                  style={[styles.dot, i === currentIndex && styles.dotActive]}
+                />
+              ))}
+            </View>
+          )}
         </View>
       )}
     </View>
   );
 }
 
-function ZoomableImage({ uri }: { uri: string }) {
+function ZoomableImage({ uri, width, height }: { uri: string; width: number; height: number }) {
   const { colors } = useTheme();
   const styles = makeStyles(colors);
   const scale = useRef(new Animated.Value(1)).current;
@@ -228,10 +313,16 @@ function ZoomableImage({ uri }: { uri: string }) {
   };
 
   return (
-    <TouchableOpacity activeOpacity={1} onPress={handleDoubleTap} style={styles.zoomContainer}>
+    <TouchableOpacity
+      activeOpacity={1}
+      onPress={handleDoubleTap}
+      style={styles.zoomContainer}
+      accessibilityRole="imagebutton"
+      accessibilityLabel="Report image. Double tap to zoom."
+    >
       <Animated.Image
         source={{ uri }}
-        style={[styles.zoomImage, { transform: [{ scale }] }]}
+        style={[styles.zoomImage, { width, height, transform: [{ scale }] }]}
         resizeMode="contain"
       />
     </TouchableOpacity>
@@ -242,14 +333,24 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   container: { flex: 1, backgroundColor: colors.darkBackground },
   header: {
     flexDirection: "row", justifyContent: "space-between", alignItems: "center",
-    paddingHorizontal: spacing.md, paddingTop: spacing.xxl + spacing.sm, paddingBottom: spacing.sm,
+    paddingHorizontal: spacing.md, paddingBottom: spacing.sm,
   },
   closeBtn: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
   headerTitle: { ...typography.bodyMedium, color: colors.darkText, fontWeight: "600" },
-  page: { width: SCREEN_W, height: SCREEN_H, alignItems: "center", justifyContent: "center" },
-  zoomContainer: { flex: 1, width: SCREEN_W, alignItems: "center", justifyContent: "center" },
-  zoomImage: { width: SCREEN_W, height: SCREEN_H * 0.75 },
-  pdfContainer: { flex: 1, width: SCREEN_W, padding: spacing.sm, gap: spacing.sm },
+  viewerBody: { flex: 1 },
+  page: { flex: 1, alignItems: "center", justifyContent: "center" },
+  zoomContainer: { flex: 1, width: "100%", alignItems: "center", justifyContent: "center" },
+  zoomImage: {},
+  imageActions: {
+    position: "absolute", top: spacing.sm, right: spacing.md, zIndex: 10,
+    backgroundColor: "rgba(0,0,0,0.45)", borderRadius: 22,
+  },
+  pdfContainer: { flex: 1, padding: spacing.sm, gap: spacing.sm },
+  emptyState: {
+    flex: 1, alignItems: "center", justifyContent: "center", gap: spacing.md,
+    padding: spacing.xl,
+  },
+  emptyText: { ...typography.body, color: colors.darkTextSecondary, textAlign: "center" },
   reportCard: {
     backgroundColor: colors.darkSurface,
     borderRadius: radius.card,
@@ -279,7 +380,7 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   },
   pdfOpenBrowserText: { ...typography.button, color: colors.primary },
   dots: {
-    flexDirection: "row", justifyContent: "center", gap: spacing.sm, paddingVertical: spacing.lg,
+    flexDirection: "row", justifyContent: "center", gap: spacing.sm, paddingVertical: spacing.md,
   },
   dot: { width: 8, height: 8, borderRadius: 4, backgroundColor: colors.darkTextMuted },
   dotActive: { backgroundColor: colors.darkText, width: 24 },

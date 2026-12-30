@@ -1,6 +1,6 @@
 import React from "react";
-import { View, Text, StyleSheet, ViewStyle, TouchableOpacity } from "react-native";
-import { colors, spacing, radius, shadow, typography, ThemeColors } from "../theme/tokens";
+import { View, StyleSheet, ViewStyle, TouchableOpacity } from "react-native";
+import { spacing, radius, shadow, ThemeColors } from "../theme/tokens";
 import { useTheme } from "../context/ThemeContext";
 
 interface CardProps {

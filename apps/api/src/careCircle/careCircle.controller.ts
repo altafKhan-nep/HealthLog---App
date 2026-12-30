@@ -163,7 +163,7 @@ export async function handleApprove(req: AuthedRequest, res: Response) {
         expiresAt: { $gt: new Date() },
       },
       { $set: { status: "approved" } },
-      { new: true }
+      { returnDocument: "after" }
     );
     if (!request) {
       const existing = await CareCircleRequest.findById(requestId);
@@ -217,7 +217,7 @@ export async function handleDecline(req: AuthedRequest, res: Response) {
     const request = await CareCircleRequest.findOneAndUpdate(
       { _id: requestId, ownerId: req.userId, status: "pending" },
       { $set: { status: "declined" } },
-      { new: true }
+      { returnDocument: "after" }
     );
     if (!request) {
       const existing = await CareCircleRequest.findById(requestId);

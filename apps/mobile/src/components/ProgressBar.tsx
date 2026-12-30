@@ -1,6 +1,6 @@
 import React from "react";
 import { View, Text, StyleSheet } from "react-native";
-import { colors, spacing, radius, typography, ThemeColors } from "../theme/tokens";
+import { spacing, typography, ThemeColors } from "../theme/tokens";
 import { useTheme } from "../context/ThemeContext";
 
 interface ProgressBarProps {
@@ -11,19 +11,27 @@ interface ProgressBarProps {
 export function ProgressBar({ current, total }: ProgressBarProps) {
   const { colors } = useTheme();
   const styles = makeStyles(colors);
+  const safeTotal = Math.max(0, Math.floor(total));
+  const safeCurrent = Math.min(Math.max(0, Math.floor(current)), safeTotal);
   return (
-    <View style={styles.container}>
+    <View
+      style={styles.container}
+      accessible
+      accessibilityRole="progressbar"
+      accessibilityLabel={`Step ${safeCurrent} of ${safeTotal}`}
+      accessibilityValue={{ min: 0, max: safeTotal, now: safeCurrent }}
+    >
       <Text style={styles.label}>
-        {current} of {total}
+        {safeCurrent} of {safeTotal}
       </Text>
       <View style={styles.track}>
-        {Array.from({ length: total }, (_, i) => (
+        {Array.from({ length: safeTotal }, (_, i) => (
           <View
             key={i}
             style={[
               styles.dot,
-              i < current ? styles.dotFilled : styles.dotEmpty,
-              i === current - 1 && styles.dotCurrent,
+              i < safeCurrent ? styles.dotFilled : styles.dotEmpty,
+              i === safeCurrent - 1 && styles.dotCurrent,
             ]}
           />
         ))}

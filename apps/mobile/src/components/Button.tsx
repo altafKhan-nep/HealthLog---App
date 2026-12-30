@@ -6,7 +6,7 @@ import {
   ActivityIndicator,
   ViewStyle,
 } from "react-native";
-import { colors, spacing, radius, typography, ThemeColors } from "../theme/tokens";
+import { spacing, radius, typography, ThemeColors } from "../theme/tokens";
 import { useTheme } from "../context/ThemeContext";
 
 interface ButtonProps {
@@ -37,6 +37,8 @@ export function Button({
       onPress={onPress}
       disabled={disabled || loading}
       activeOpacity={0.7}
+      accessibilityRole="button"
+      accessibilityLabel={title}
       style={[
         styles.base,
         isPrimary && styles.primary,
@@ -46,6 +48,7 @@ export function Button({
         disabled && styles.disabled,
         style,
       ]}
+      accessibilityState={{ disabled: disabled || loading, busy: loading }}
     >
       {loading ? (
         <ActivityIndicator color={isPrimary ? colors.textInverse : colors.primary} size="small" />

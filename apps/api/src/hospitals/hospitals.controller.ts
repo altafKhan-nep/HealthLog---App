@@ -2,13 +2,27 @@ import { Response } from "express";
 import { Hospital } from "./hospital.model";
 import { Visit } from "../visits/visit.model";
 import { AuthedRequest } from "../middleware/requireAuth";
-import { isHospitalType, isNonEmptyString, isStringWithin, isValidObjectId, normalizeName } from "../utils/validation";
+import {
+  HospitalType,
+  isHospitalType,
+  isNonEmptyString,
+  isStringWithin,
+  isValidObjectId,
+  normalizeName,
+} from "../utils/validation";
 
 const HOSPITAL_NAME_MAX = 150;
 const LOCATION_MAX = 300;
 
-function validateHospitalFields(body: any, requireName: boolean): { error?: string; name?: string; type?: string; location?: string } {
-  const out: { error?: string; name?: string; type?: string; location?: string } = {};
+interface ValidatedHospitalFields {
+  error?: string;
+  name?: string;
+  type?: HospitalType;
+  location?: string;
+}
+
+function validateHospitalFields(body: any, requireName: boolean): ValidatedHospitalFields {
+  const out: ValidatedHospitalFields = {};
 
   if (requireName || body?.name !== undefined) {
     if (!isStringWithin(body?.name, 1, HOSPITAL_NAME_MAX)) {

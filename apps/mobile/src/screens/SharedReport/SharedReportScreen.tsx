@@ -1,16 +1,13 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useCallback, useEffect, useRef } from "react";
 import {
-  View,
-  Text,
-  StyleSheet,
-  ScrollView,
-  Image,
-  ActivityIndicator,
+  View, Text, StyleSheet, ScrollView, Image, ActivityIndicator,
+  TouchableOpacity, Linking, Alert,
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { spacing, typography, shadow, radius, ThemeColors } from "../../theme/tokens";
 import { useTheme } from "../../context/ThemeContext";
 import { API_BASE_URL } from "../../api/client";
+import { classifyValue } from "../../utils/trends";
 
 interface Visit {
   _id: string;
@@ -19,7 +16,7 @@ interface Visit {
   doctorName: string;
   tag: string;
   status: string;
-  attachments: Array<{ fileUrl: string; fileType: string }>;
+  attachments: Array<{ fileUrl: string; fileType: string; name?: string; size?: number }>;
   extractedFields: {
     diagnosis: string | null;
     medication: string | null;
@@ -33,6 +30,12 @@ interface Visit {
   };
 }
 
+interface SharedPayload {
+  visits: Visit[];
+  ownerName?: string;
+  oneTimeUse?: boolean;
+}
+
 const tagLabels: Record<string, string> = {
   consultation: "Consultation",
   lab_test: "Lab Test",
@@ -42,33 +45,87 @@ const tagLabels: Record<string, string> = {
   other: "Other",
 };
 
+function formatDate(value?: string): string {
+  if (!value) return "";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  return date.toLocaleDateString("en-US", {
+    weekday: "long",
+    month: "long",
+    day: "numeric",
+    year: "numeric",
+  });
+}
+
 export default function SharedReportScreen({ route }: any) {
   const { colors } = useTheme();
   const styles = makeStyles(colors);
-  const { token } = route.params;
+  const token = typeof route.params?.token === "string" ? route.params.token : "";
   const [visits, setVisits] = useState<Visit[]>([]);
+  const [ownerName, setOwnerName] = useState<string>("");
+  const [oneTimeUse, setOneTimeUse] = useState<boolean>(true);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const requestId = useRef(0);
+
+  const fetchSharedVisits = useCallback(async () => {
+    const currentRequest = ++requestId.current;
+    setLoading(true);
+    setError(null);
+    try {
+      if (!token) {
+        setError("This share link is invalid.");
+        return;
+      }
+      const res = await fetch(`${API_BASE_URL}/api/share-links/public/${encodeURIComponent(token)}`);
+      let data: any = null;
+      try {
+        data = await res.json();
+      } catch {
+        data = null;
+      }
+      if (currentRequest !== requestId.current) return;
+      if (!res.ok) {
+        setError(
+          data?.error === "Share link has expired"
+            ? "This share link has expired."
+            : data?.error === "This link has already been used"
+            ? "This one-time link has already been used."
+            : data?.error === "Share link not found or expired"
+            ? "This share link is invalid or expired."
+            : data?.error || "Failed to load the shared report."
+        );
+        return;
+      }
+      const payload = data as SharedPayload;
+      setVisits(Array.isArray(payload.visits) ? payload.visits : []);
+      setOwnerName(typeof payload.ownerName === "string" ? payload.ownerName : "");
+      setOneTimeUse(payload.oneTimeUse !== false);
+    } catch {
+      if (currentRequest !== requestId.current) return;
+      setError("Network error. Please check your connection and try again.");
+    } finally {
+      if (currentRequest === requestId.current) setLoading(false);
+    }
+  }, [token]);
 
   useEffect(() => {
     fetchSharedVisits();
-  }, []);
+    return () => {
+      requestId.current += 1;
+    };
+  }, [fetchSharedVisits]);
 
-  const fetchSharedVisits = async () => {
+  const openAttachment = async (url: string) => {
     try {
-      const res = await fetch(`${API_BASE_URL}/api/share-links/public/${token}`);
-      const data = await res.json();
-
-      if (!res.ok) {
-        setError(data.error || "Failed to load report");
+      const supported = await Linking.canOpenURL(url);
+      if (!supported) {
+        Alert.alert("Unable to open", "No app is available to open this document.");
         return;
       }
-
-      setVisits(data.visits || []);
-    } catch (err) {
-      setError("Network error. Please check your connection.");
-    } finally {
-      setLoading(false);
+      await Linking.openURL(url);
+    } catch {
+      Alert.alert("Unable to open", "Could not open this attachment.");
     }
   };
 
@@ -76,7 +133,7 @@ export default function SharedReportScreen({ route }: any) {
     return (
       <View style={styles.centered}>
         <ActivityIndicator size="large" color={colors.primary} />
-        <Text style={styles.loadingText}>Loading report...</Text>
+        <Text style={styles.loadingText}>Loading shared report…</Text>
       </View>
     );
   }
@@ -89,6 +146,9 @@ export default function SharedReportScreen({ route }: any) {
         </View>
         <Text style={styles.errorTitle}>Unable to Load</Text>
         <Text style={styles.errorText}>{error}</Text>
+        <TouchableOpacity style={styles.retryButton} onPress={fetchSharedVisits}>
+          <Text style={styles.retryButtonText}>Try Again</Text>
+        </TouchableOpacity>
       </View>
     );
   }
@@ -96,7 +156,9 @@ export default function SharedReportScreen({ route }: any) {
   if (visits.length === 0) {
     return (
       <View style={styles.centered}>
-        <Text style={styles.errorText}>No visits found</Text>
+        <Ionicons name="document-text-outline" size={44} color={colors.textSecondary} />
+        <Text style={styles.errorTitle}>No visits found</Text>
+        <Text style={styles.errorText}>There are no reports available in this share link.</Text>
       </View>
     );
   }
@@ -105,7 +167,9 @@ export default function SharedReportScreen({ route }: any) {
     <ScrollView style={styles.container} contentContainerStyle={styles.content}>
       <View style={styles.banner}>
         <Ionicons name="shield-checkmark-outline" size={20} color={colors.primary} />
-        <Text style={styles.bannerText}>Shared Health Report</Text>
+        <Text style={styles.bannerText}>
+          Shared Health Report{ownerName ? ` · ${ownerName}` : ""}
+        </Text>
       </View>
 
       {visits.map((visit) => (
@@ -113,57 +177,52 @@ export default function SharedReportScreen({ route }: any) {
           <View style={styles.header}>
             <View style={styles.headerRow}>
               <Ionicons name="medical-outline" size={24} color={colors.primary} />
-              <Text style={styles.hospitalName}>{visit.hospitalId?.name}</Text>
+              <Text style={styles.hospitalName}>{visit.hospitalId?.name || "Health Report"}</Text>
             </View>
-            <Text style={styles.date}>
-              {new Date(visit.visitDate).toLocaleDateString("en-US", {
-                weekday: "long",
-                month: "long",
-                day: "numeric",
-                year: "numeric",
-              })}
-            </Text>
+            {formatDate(visit.visitDate) ? <Text style={styles.date}>{formatDate(visit.visitDate)}</Text> : null}
             <View style={styles.badgeRow}>
               <View style={styles.tagBadge}>
-                <Text style={styles.tagText}>{tagLabels[visit.tag] || visit.tag}</Text>
+                <Text style={styles.tagText}>{tagLabels[visit.tag] || visit.tag || "Other"}</Text>
               </View>
-              {visit.doctorName && (
+              {visit.doctorName ? (
                 <View style={styles.doctorBadge}>
                   <Ionicons name="person-outline" size={12} color={colors.textSecondary} />
                   <Text style={styles.doctorText}>{visit.doctorName}</Text>
                 </View>
-              )}
+              ) : null}
             </View>
           </View>
 
-          {visit.extractedFields?.plainLanguageSummary && (
+          {visit.extractedFields?.plainLanguageSummary ? (
             <View style={[styles.section, styles.summaryCard]}>
               <Text style={styles.sectionTitle}>What this report means</Text>
               <Text style={styles.summaryText}>{visit.extractedFields.plainLanguageSummary}</Text>
             </View>
-          )}
+          ) : null}
 
           {visit.extractedFields?.testResults?.length > 0 && (
             <View style={styles.section}>
               <Text style={styles.sectionTitle}>Test Results</Text>
               {visit.extractedFields.testResults.map((test, i) => {
-                const refParts = test.referenceRange?.split("-").map(Number) || [];
-                let valueColor = colors.textPrimary;
-                if (refParts.length === 2 && !isNaN(refParts[0]) && !isNaN(refParts[1])) {
-                  if (test.value < refParts[0]) valueColor = colors.statusProcessing;
-                  else if (test.value > refParts[1]) valueColor = colors.statusError;
-                  else valueColor = colors.statusReady;
-                }
+                const status = classifyValue(test.value, test.referenceRange);
+                const valueColor =
+                  status === "low"
+                    ? colors.statusProcessing
+                    : status === "high"
+                    ? colors.statusError
+                    : status === "normal"
+                    ? colors.statusReady
+                    : colors.textPrimary;
                 return (
                   <View key={i} style={[styles.testRow, shadow.sm]}>
                     <View style={styles.testInfo}>
                       <Text style={styles.testName}>{test.testName}</Text>
-                      {test.referenceRange && (
-                        <Text style={styles.testRange}>Ref: {test.referenceRange} {test.unit}</Text>
-                      )}
+                      {test.referenceRange ? (
+                        <Text style={styles.testRange}>Reference: {test.referenceRange}</Text>
+                      ) : null}
                     </View>
                     <Text style={[styles.testValue, { color: valueColor }]}>
-                      {test.value} {test.unit}
+                      {test.value}{test.unit ? ` ${test.unit}` : ""}
                     </Text>
                   </View>
                 );
@@ -171,26 +230,51 @@ export default function SharedReportScreen({ route }: any) {
             </View>
           )}
 
-          {visit.extractedFields?.diagnosis && (
+          {visit.extractedFields?.diagnosis ? (
             <View style={styles.section}>
               <Text style={styles.sectionTitle}>Diagnosis</Text>
               <Text style={styles.bodyText}>{visit.extractedFields.diagnosis}</Text>
             </View>
-          )}
+          ) : null}
 
-          {visit.extractedFields?.medication && (
+          {visit.extractedFields?.medication ? (
             <View style={styles.section}>
               <Text style={styles.sectionTitle}>Medication</Text>
               <Text style={styles.bodyText}>{visit.extractedFields.medication}</Text>
             </View>
-          )}
+          ) : null}
 
           {visit.attachments?.length > 0 && (
             <View style={styles.section}>
               <Text style={styles.sectionTitle}>Attached Documents</Text>
-              {visit.attachments.map((att, i) => (
-                <Image key={i} source={{ uri: att.fileUrl }} style={styles.attachment} resizeMode="cover" />
-              ))}
+              {visit.attachments.map((att, i) => {
+                const isImage = typeof att.fileType === "string" && att.fileType.toLowerCase().startsWith("image/");
+                const label = att.name || (att.fileType?.includes("pdf") ? `Document ${i + 1}` : `Attachment ${i + 1}`);
+                if (isImage) {
+                  return (
+                    <Image
+                      key={i}
+                      source={{ uri: att.fileUrl }}
+                      style={styles.attachment}
+                      resizeMode="contain"
+                      accessibilityLabel={label}
+                    />
+                  );
+                }
+                return (
+                  <TouchableOpacity
+                    key={i}
+                    style={[styles.fileRow, shadow.sm]}
+                    onPress={() => openAttachment(att.fileUrl)}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Open ${label}`}
+                  >
+                    <Ionicons name="document-text-outline" size={24} color={colors.primary} />
+                    <Text style={styles.fileName} numberOfLines={1}>{label}</Text>
+                    <Ionicons name="open-outline" size={18} color={colors.primary} />
+                  </TouchableOpacity>
+                );
+              })}
             </View>
           )}
         </View>
@@ -198,7 +282,11 @@ export default function SharedReportScreen({ route }: any) {
 
       <View style={styles.footer}>
         <Ionicons name="information-circle-outline" size={14} color={colors.textSecondary} />
-        <Text style={styles.footerText}>This is a one-time shared report from HealthLog</Text>
+        <Text style={styles.footerText}>
+          {oneTimeUse
+            ? "This is a one-time shared report from HealthLog"
+            : "Shared report from HealthLog · Link expires automatically"}
+        </Text>
       </View>
     </ScrollView>
   );
@@ -237,12 +325,25 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   errorTitle: {
     ...typography.heading,
     color: colors.textPrimary,
+    marginTop: spacing.md,
     marginBottom: spacing.sm,
+    textAlign: "center",
   },
   errorText: {
     ...typography.body,
     color: colors.textSecondary,
     textAlign: "center",
+  },
+  retryButton: {
+    marginTop: spacing.lg,
+    backgroundColor: colors.primary,
+    borderRadius: radius.card,
+    paddingVertical: spacing.sm + 2,
+    paddingHorizontal: spacing.xl,
+  },
+  retryButtonText: {
+    ...typography.button,
+    color: colors.textInverse,
   },
   banner: {
     flexDirection: "row",
@@ -258,6 +359,7 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     ...typography.bodyMedium,
     color: colors.primary,
     fontWeight: "600",
+    flexShrink: 1,
   },
   visitSection: {
     marginBottom: spacing.xl,
@@ -284,6 +386,7 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   badgeRow: {
     flexDirection: "row",
     gap: spacing.sm,
+    flexWrap: "wrap",
   },
   tagBadge: {
     paddingHorizontal: spacing.sm,
@@ -372,6 +475,22 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     backgroundColor: colors.border,
     marginBottom: spacing.sm,
   },
+  fileRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: spacing.sm,
+    backgroundColor: colors.surface,
+    borderRadius: radius.sm,
+    padding: spacing.md,
+    marginBottom: spacing.sm,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  fileName: {
+    ...typography.bodyMedium,
+    color: colors.textPrimary,
+    flex: 1,
+  },
   footer: {
     flexDirection: "row",
     alignItems: "center",
@@ -384,5 +503,7 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   footerText: {
     ...typography.caption,
     color: colors.textSecondary,
+    flexShrink: 1,
+    textAlign: "center",
   },
 });

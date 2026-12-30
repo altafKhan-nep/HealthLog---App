@@ -2,7 +2,7 @@ import React from "react";
 import { View, Text, StyleSheet, Image } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
-import { spacing, typography, radius, ThemeColors } from "../../theme/tokens";
+import { spacing, typography, ThemeColors } from "../../theme/tokens";
 import { useTheme } from "../../context/ThemeContext";
 import { Button } from "../../components/Button";
 

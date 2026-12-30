@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback } from "react";
 import {
   View,
   Text,
@@ -13,17 +13,21 @@ import {
   TextInput,
 } from "react-native";
 import { useNavigation } from "@react-navigation/native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import QRCode from "react-native-qrcode-svg";
 import { spacing, typography, shadow, radius, ThemeColors } from "../../theme/tokens";
 import { useTheme } from "../../context/ThemeContext";
-import { apiClient } from "../../api/client";
+import { useAuth } from "../../context/AuthContext";
+import { apiClient, getApiErrorMessage } from "../../api/client";
+import { classifyValue } from "../../utils/trends";
 import { Button } from "../../components/Button";
 import { Badge } from "../../components/Badge";
 import { copyToClipboard, shareContent } from "../../utils/platform";
 
 interface VisitDetail {
   _id: string;
+  userId: string;
   hospitalId: { name: string; location: string };
   visitDate: string;
   doctorName: string;
@@ -43,25 +47,25 @@ interface VisitDetail {
   };
 }
 
-function renderSummary(summary: string) {
+function SummaryBlock({ summary }: { summary: string }) {
   const { colors } = useTheme();
   const styles = makeStyles(colors);
-  const lines = summary
+  const bulletLines = summary
     .split("\n")
-    .map((l) => l.trim())
-    .filter(Boolean)
-    .map((l) => l.replace(/^[•\-\*]\s*/, ""));
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const isBulletList = /^\s*[•*-]/m.test(summary) && bulletLines.length > 1;
 
-  if (lines.length <= 1 && !summary.includes("•")) {
+  if (!isBulletList) {
     return <Text style={styles.summaryText}>{summary}</Text>;
   }
 
   return (
     <View style={styles.summaryList}>
-      {lines.map((line, i) => (
-        <View key={i} style={styles.summaryBulletRow}>
+      {bulletLines.map((line, index) => (
+        <View key={index} style={styles.summaryBulletRow}>
           <View style={styles.summaryBulletDot} />
-          <Text style={styles.summaryText}>{line}</Text>
+          <Text style={styles.summaryText}>{line.replace(/^[•*-]\s*/, "")}</Text>
         </View>
       ))}
     </View>
@@ -82,13 +86,22 @@ function formatDate(value?: string): string {
   return d.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
 }
 
+function formatLongDate(value?: string): string {
+  const d = value ? new Date(value) : null;
+  if (!d || isNaN(d.getTime())) return "Date unknown";
+  return d.toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric", year: "numeric" });
+}
+
 export default function VisitDetailScreen({ route }: any) {
   const { colors } = useTheme();
+  const { user } = useAuth();
+  const insets = useSafeAreaInsets();
   const styles = makeStyles(colors);
   const navigation = useNavigation<any>();
   const { visitId } = route.params;
   const [visit, setVisit] = useState<VisitDetail | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [shareModalVisible, setShareModalVisible] = useState(false);
   const [shareLink, setShareLink] = useState<string | null>(null);
   const [shareLoading, setShareLoading] = useState(false);
@@ -96,24 +109,41 @@ export default function VisitDetailScreen({ route }: any) {
   const [editingDoctor, setEditingDoctor] = useState(false);
   const [doctorDraft, setDoctorDraft] = useState("");
   const [savingDoctor, setSavingDoctor] = useState(false);
+  const [deletingVisit, setDeletingVisit] = useState(false);
+  const [deletingAttachment, setDeletingAttachment] = useState<number | null>(null);
 
-  const fetchVisit = async () => {
-    try {
-      const res = await apiClient.get(`/api/visits/${visitId}`);
-      setVisit(res.data);
-    } catch (err) {
-      console.error(err);
-    } finally {
-      setLoading(false);
-    }
-  };
+  const fetchVisit = useCallback(
+    async (showSpinner = false) => {
+      if (showSpinner) setLoading(true);
+      try {
+        const res = await apiClient.get(`/api/visits/${visitId}`);
+        setVisit(res.data);
+        setLoadError(null);
+      } catch (err) {
+        setLoadError(getApiErrorMessage(err, "Failed to load this visit."));
+        if (showSpinner) setVisit(null);
+      } finally {
+        if (showSpinner) setLoading(false);
+      }
+    },
+    [visitId]
+  );
 
   useEffect(() => {
-    fetchVisit();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [visitId]);
+    setLoading(true);
+    fetchVisit(true);
+  }, [fetchVisit]);
 
-  const deleteAttachment = async (index: number) => {
+  useEffect(() => {
+    if (visit?.status !== "processing") return;
+    const id = setInterval(() => {
+      fetchVisit(false);
+    }, 4000);
+    return () => clearInterval(id);
+  }, [visit?.status, fetchVisit]);
+
+  const deleteAttachment = (index: number) => {
+    if (deletingAttachment !== null) return;
     Alert.alert(
       "Delete this report?",
       "Are you sure you want to delete this document? This cannot be undone.",
@@ -123,11 +153,14 @@ export default function VisitDetailScreen({ route }: any) {
           text: "Delete",
           style: "destructive",
           onPress: async () => {
+            setDeletingAttachment(index);
             try {
               await apiClient.delete(`/api/visits/${visitId}/attachments/${index}`);
               await fetchVisit();
-            } catch (err: any) {
-              Alert.alert("Error", err.response?.data?.error || "Failed to delete document");
+            } catch (err) {
+              Alert.alert("Error", getApiErrorMessage(err, "Failed to delete document"));
+            } finally {
+              setDeletingAttachment(null);
             }
           },
         },
@@ -136,6 +169,7 @@ export default function VisitDetailScreen({ route }: any) {
   };
 
   const deleteVisit = () => {
+    if (deletingVisit) return;
     Alert.alert(
       "Delete this visit?",
       "Are you sure you want to delete this visit and all its documents? This cannot be undone.",
@@ -145,11 +179,13 @@ export default function VisitDetailScreen({ route }: any) {
           text: "Delete",
           style: "destructive",
           onPress: async () => {
+            setDeletingVisit(true);
             try {
               await apiClient.delete(`/api/visits/${visitId}`);
               navigation.goBack();
-            } catch (err: any) {
-              Alert.alert("Error", err.response?.data?.error || "Failed to delete visit");
+            } catch (err) {
+              setDeletingVisit(false);
+              Alert.alert("Error", getApiErrorMessage(err, "Failed to delete visit"));
             }
           },
         },
@@ -158,14 +194,15 @@ export default function VisitDetailScreen({ route }: any) {
   };
 
   const saveDoctor = async () => {
-    if (!doctorDraft.trim()) return;
+    const trimmed = doctorDraft.trim();
+    if (!trimmed || savingDoctor) return;
     setSavingDoctor(true);
     try {
-      await apiClient.put(`/api/visits/${visitId}`, { doctorName: doctorDraft.trim() });
+      await apiClient.put(`/api/visits/${visitId}`, { doctorName: trimmed });
       await fetchVisit();
       setEditingDoctor(false);
-    } catch (err: any) {
-      Alert.alert("Error", err.response?.data?.error || "Failed to update doctor");
+    } catch (err) {
+      Alert.alert("Error", getApiErrorMessage(err, "Failed to update doctor"));
     } finally {
       setSavingDoctor(false);
     }
@@ -179,8 +216,8 @@ export default function VisitDetailScreen({ route }: any) {
         expiresInMinutes: expiryMinutes,
       });
       setShareLink(res.data.shareUrl);
-    } catch (err: any) {
-      Alert.alert("Error", err.response?.data?.error || "Failed to create share link");
+    } catch (err) {
+      Alert.alert("Error", getApiErrorMessage(err, "Failed to create share link"));
     } finally {
       setShareLoading(false);
     }
@@ -210,6 +247,7 @@ export default function VisitDetailScreen({ route }: any) {
     return (
       <View style={styles.centered}>
         <ActivityIndicator size="large" color={colors.primary} />
+        <Text style={styles.loadingText}>Loading visit…</Text>
       </View>
     );
   }
@@ -217,11 +255,17 @@ export default function VisitDetailScreen({ route }: any) {
   if (!visit) {
     return (
       <View style={styles.centered}>
-        <Text style={styles.errorText}>Visit not found</Text>
+        <Ionicons name="cloud-offline-outline" size={38} color={colors.statusError} />
+        <Text style={styles.errorTitle}>{loadError ? "Couldn't load visit" : "Visit not found"}</Text>
+        {loadError ? <Text style={styles.errorText}>{loadError}</Text> : null}
+        <TouchableOpacity style={styles.retryButton} onPress={() => fetchVisit(true)}>
+          <Text style={styles.retryButtonText}>Try Again</Text>
+        </TouchableOpacity>
       </View>
     );
   }
 
+  const isOwner = Boolean(user?.id) && visit.userId === user?.id;
   const statusVariant = visit.status === "ready" ? "ready" : visit.status === "processing" ? "processing" : "error";
   const tagLabels: Record<string, string> = {
     consultation: "Consultation",
@@ -233,20 +277,27 @@ export default function VisitDetailScreen({ route }: any) {
   };
 
   return (
-    <ScrollView style={styles.container} contentContainerStyle={styles.content}>
+    <ScrollView
+      style={styles.container}
+      contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + spacing.xxl }]}
+    >
+      {loadError ? (
+        <View style={styles.inlineError}>
+          <Text style={styles.inlineErrorText}>{loadError}</Text>
+        </View>
+      ) : null}
+      {!isOwner ? (
+        <View style={styles.readOnlyBanner}>
+          <Ionicons name="lock-closed-outline" size={14} color={colors.textSecondary} />
+          <Text style={styles.readOnlyText}>Shared with you · View only</Text>
+        </View>
+      ) : null}
       <View style={styles.header}>
         <View style={styles.headerRow}>
           <Ionicons name="medical-outline" size={24} color={colors.primary} />
           <Text style={styles.hospitalName}>{visit.hospitalId?.name}</Text>
         </View>
-        <Text style={styles.date}>
-          {new Date(visit.visitDate).toLocaleDateString("en-US", {
-            weekday: "long",
-            month: "long",
-            day: "numeric",
-            year: "numeric",
-          })}
-        </Text>
+        <Text style={styles.date}>{formatLongDate(visit.visitDate)}</Text>
         <View style={styles.badgeRow}>
           <Badge
             variant={statusVariant}
@@ -257,7 +308,7 @@ export default function VisitDetailScreen({ route }: any) {
           </View>
         </View>
 
-        {editingDoctor ? (
+        {editingDoctor && isOwner ? (
           <View style={styles.doctorEditRow}>
             <TextInput
               style={styles.doctorInput}
@@ -265,16 +316,31 @@ export default function VisitDetailScreen({ route }: any) {
               onChangeText={setDoctorDraft}
               placeholder="Doctor name"
               placeholderTextColor={colors.textSecondary}
+              maxLength={150}
+              accessibilityLabel="Doctor name"
               autoFocus
             />
-            <TouchableOpacity style={styles.doctorSaveBtn} onPress={saveDoctor} disabled={savingDoctor}>
+            <TouchableOpacity
+              style={styles.doctorSaveBtn}
+              onPress={saveDoctor}
+              disabled={savingDoctor || !doctorDraft.trim()}
+              accessibilityRole="button"
+              accessibilityLabel="Save doctor name"
+              accessibilityState={{ disabled: savingDoctor || !doctorDraft.trim() }}
+            >
               {savingDoctor ? (
                 <ActivityIndicator color="#fff" size="small" />
               ) : (
                 <Text style={styles.doctorSaveText}>Save</Text>
               )}
             </TouchableOpacity>
-            <TouchableOpacity style={styles.doctorCancelBtn} onPress={() => setEditingDoctor(false)}>
+            <TouchableOpacity
+              style={styles.doctorCancelBtn}
+              onPress={() => setEditingDoctor(false)}
+              disabled={savingDoctor}
+              accessibilityRole="button"
+              accessibilityLabel="Cancel editing doctor"
+            >
               <Ionicons name="close" size={18} color={colors.textSecondary} />
             </TouchableOpacity>
           </View>
@@ -284,15 +350,19 @@ export default function VisitDetailScreen({ route }: any) {
             <Text style={styles.doctorText} numberOfLines={1}>
               {visit.doctorName || "Unknown Provider"}
             </Text>
-            <TouchableOpacity
-              style={styles.doctorEditBtn}
-              onPress={() => {
-                setDoctorDraft(visit.doctorName || "");
-                setEditingDoctor(true);
-              }}
-            >
-              <Ionicons name="pencil" size={16} color={colors.primary} />
-            </TouchableOpacity>
+            {isOwner ? (
+              <TouchableOpacity
+                style={styles.doctorEditBtn}
+                onPress={() => {
+                  setDoctorDraft(visit.doctorName || "");
+                  setEditingDoctor(true);
+                }}
+                accessibilityRole="button"
+                accessibilityLabel="Edit doctor name"
+              >
+                <Ionicons name="pencil" size={16} color={colors.primary} />
+              </TouchableOpacity>
+            ) : null}
           </View>
         )}
       </View>
@@ -300,7 +370,7 @@ export default function VisitDetailScreen({ route }: any) {
       {visit.extractedFields?.plainLanguageSummary && (
         <View style={[styles.section, styles.summaryCard]}>
           <Text style={styles.sectionTitle}>What this report means</Text>
-          {renderSummary(visit.extractedFields.plainLanguageSummary)}
+          <SummaryBlock summary={visit.extractedFields.plainLanguageSummary} />
         </View>
       )}
 
@@ -308,23 +378,25 @@ export default function VisitDetailScreen({ route }: any) {
         <View style={styles.section}>
           <Text style={styles.sectionTitle}>Test Results</Text>
           {visit.extractedFields.testResults.map((test, i) => {
-            const refParts = test.referenceRange?.split("-").map(Number) || [];
-            let valueColor = colors.textPrimary;
-            if (refParts.length === 2 && !isNaN(refParts[0]) && !isNaN(refParts[1])) {
-              if (test.value < refParts[0]) valueColor = colors.statusProcessing;
-              else if (test.value > refParts[1]) valueColor = colors.statusError;
-              else valueColor = colors.statusReady;
-            }
+            const resultStatus = classifyValue(test.value, test.referenceRange);
+            const valueColor =
+              resultStatus === "low"
+                ? colors.statusProcessing
+                : resultStatus === "high"
+                ? colors.statusError
+                : resultStatus === "normal"
+                ? colors.statusReady
+                : colors.textPrimary;
             return (
               <View key={i} style={[styles.testRow, shadow.sm]}>
                 <View style={styles.testInfo}>
                   <Text style={styles.testName}>{test.testName}</Text>
                   {test.referenceRange && (
-                    <Text style={styles.testRange}>Ref: {test.referenceRange} {test.unit}</Text>
+                    <Text style={styles.testRange}>Reference: {test.referenceRange}</Text>
                   )}
                 </View>
                 <Text style={[styles.testValue, { color: valueColor }]}>
-                  {test.value} {test.unit}
+                  {test.value}{test.unit ? ` ${test.unit}` : ""}
                 </Text>
               </View>
             );
@@ -357,41 +429,55 @@ export default function VisitDetailScreen({ route }: any) {
               const isPDF = att.fileType?.includes("pdf");
               const attName = att.name || (isPDF ? `PDF ${i + 1}` : `Image ${i + 1}`);
               return (
-                <TouchableOpacity
-                  key={i}
-                  style={styles.attachmentRow}
-                  activeOpacity={0.7}
-                  onPress={() =>
-                    navigation.navigate("ReportViewer", {
-                      attachments: visit.attachments,
-                      initialIndex: i,
-                      visitId,
-                    })
-                  }
-                >
-                  {isPDF ? (
-                    <View style={styles.attIconWrap}>
-                      <Ionicons name="document-text" size={24} color={colors.primary} />
-                    </View>
-                  ) : (
-                    <Image source={{ uri: att.fileUrl }} style={styles.attThumb} resizeMode="cover" />
-                  )}
-                  <View style={styles.attInfo}>
-                    <Text style={styles.attName} numberOfLines={1}>
-                      {attName}
-                    </Text>
-                    <Text style={styles.attMeta} numberOfLines={1}>
-                      {isPDF ? "PDF document" : "Image"} · {formatFileSize(att.size)} · {formatDate(att.createdAt)}
-                    </Text>
-                  </View>
+                <View key={`${att.fileUrl}-${i}`} style={styles.attachmentRow}>
                   <TouchableOpacity
-                    style={styles.attDelete}
-                    onPress={() => deleteAttachment(i)}
-                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                    style={styles.attachmentMain}
+                    activeOpacity={0.7}
+                    onPress={() =>
+                      navigation.navigate("ReportViewer", {
+                        attachments: visit.attachments,
+                        initialIndex: i,
+                        visitId,
+                        canDelete: isOwner,
+                      })
+                    }
+                    accessibilityRole="button"
+                    accessibilityLabel={`Open ${attName}`}
                   >
-                    <Ionicons name="trash-outline" size={20} color={colors.statusError} />
+                    {isPDF ? (
+                      <View style={styles.attIconWrap}>
+                        <Ionicons name="document-text" size={24} color={colors.primary} />
+                      </View>
+                    ) : (
+                      <Image source={{ uri: att.fileUrl }} style={styles.attThumb} resizeMode="cover" />
+                    )}
+                    <View style={styles.attInfo}>
+                      <Text style={styles.attName} numberOfLines={1}>
+                        {attName}
+                      </Text>
+                      <Text style={styles.attMeta} numberOfLines={1}>
+                        {isPDF ? "PDF document" : "Image"} · {formatFileSize(att.size)} · {formatDate(att.createdAt)}
+                      </Text>
+                    </View>
                   </TouchableOpacity>
-                </TouchableOpacity>
+                  {isOwner ? (
+                    <TouchableOpacity
+                      style={styles.attDelete}
+                      onPress={() => deleteAttachment(i)}
+                      disabled={deletingAttachment !== null}
+                      hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Delete ${attName}`}
+                      accessibilityState={{ disabled: deletingAttachment !== null, busy: deletingAttachment === i }}
+                    >
+                      {deletingAttachment === i ? (
+                        <ActivityIndicator size="small" color={colors.statusError} />
+                      ) : (
+                        <Ionicons name="trash-outline" size={20} color={colors.statusError} />
+                      )}
+                    </TouchableOpacity>
+                  ) : null}
+                </View>
               );
             })}
           </View>
@@ -403,8 +489,11 @@ export default function VisitDetailScreen({ route }: any) {
                   attachments: visit.attachments,
                   initialIndex: 0,
                   visitId,
+                  canDelete: isOwner,
                 })
               }
+              accessibilityRole="button"
+              accessibilityLabel={`View all ${visit.attachments.length} files in full screen`}
             >
               <Ionicons name="expand-outline" size={16} color={colors.primary} />
               <Text style={styles.viewAllText}>
@@ -415,23 +504,47 @@ export default function VisitDetailScreen({ route }: any) {
         </View>
       )}
 
-      <TouchableOpacity
-        style={styles.shareButton}
-        onPress={() => {
-          setShareLink(null);
-          setShareModalVisible(true);
-        }}
+      {isOwner ? (
+        <TouchableOpacity
+          style={styles.shareButton}
+          onPress={() => {
+            setShareLink(null);
+            setShareModalVisible(true);
+          }}
+          disabled={visit.status === "processing"}
+          accessibilityRole="button"
+          accessibilityLabel="Share this report"
+          accessibilityState={{ disabled: visit.status === "processing" }}
+        >
+          <Ionicons name="share-outline" size={20} color={colors.primary} />
+          <Text style={styles.shareText}>Share this report</Text>
+        </TouchableOpacity>
+      ) : null}
+
+      {isOwner ? (
+        <TouchableOpacity
+          style={styles.deleteVisitBtn}
+          onPress={deleteVisit}
+          disabled={deletingVisit}
+          accessibilityRole="button"
+          accessibilityLabel="Delete visit"
+          accessibilityState={{ disabled: deletingVisit, busy: deletingVisit }}
+        >
+          {deletingVisit ? (
+            <ActivityIndicator size="small" color={colors.statusError} />
+          ) : (
+            <Ionicons name="trash-outline" size={20} color={colors.statusError} />
+          )}
+          <Text style={styles.deleteVisitText}>{deletingVisit ? "Deleting…" : "Delete visit"}</Text>
+        </TouchableOpacity>
+      ) : null}
+
+      <Modal
+        visible={shareModalVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setShareModalVisible(false)}
       >
-        <Ionicons name="share-outline" size={20} color={colors.primary} />
-        <Text style={styles.shareText}>Share this report</Text>
-      </TouchableOpacity>
-
-      <TouchableOpacity style={styles.deleteVisitBtn} onPress={deleteVisit}>
-        <Ionicons name="trash-outline" size={20} color={colors.statusError} />
-        <Text style={styles.deleteVisitText}>Delete visit</Text>
-      </TouchableOpacity>
-
-      <Modal visible={shareModalVisible} transparent animationType="fade">
         <Pressable style={styles.modalOverlay} onPress={() => setShareModalVisible(false)}>
           <Pressable style={[styles.modalContent, shadow.lg]} onPress={(e) => e.stopPropagation()}>
             <View style={styles.modalHeader}>
@@ -544,7 +657,28 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   errorText: {
     ...typography.body,
     color: colors.textSecondary,
+    textAlign: "center",
+    marginTop: spacing.sm,
+    paddingHorizontal: spacing.lg,
   },
+  loadingText: { ...typography.body, color: colors.textSecondary, marginTop: spacing.sm },
+  errorTitle: { ...typography.subheading, color: colors.textPrimary, marginTop: spacing.md },
+  retryButton: {
+    marginTop: spacing.md, backgroundColor: colors.primary, borderRadius: radius.sm,
+    paddingVertical: spacing.sm, paddingHorizontal: spacing.lg,
+  },
+  retryButtonText: { ...typography.label, color: colors.textInverse },
+  inlineError: {
+    backgroundColor: colors.statusErrorBg, borderRadius: radius.sm, padding: spacing.sm,
+    marginBottom: spacing.md,
+  },
+  inlineErrorText: { ...typography.caption, color: colors.statusError },
+  readOnlyBanner: {
+    flexDirection: "row", alignItems: "center", gap: spacing.xs,
+    backgroundColor: colors.divider, borderRadius: radius.sm, padding: spacing.sm,
+    marginBottom: spacing.md,
+  },
+  readOnlyText: { ...typography.caption, color: colors.textSecondary, fontWeight: "600" },
   header: {
     marginBottom: spacing.lg,
   },
@@ -626,13 +760,18 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   attachmentRow: {
     flexDirection: "row",
     alignItems: "center",
-    gap: spacing.sm,
     backgroundColor: colors.surface,
     borderRadius: radius.card,
     borderWidth: 1,
     borderColor: colors.border,
     padding: spacing.sm + spacing.xs,
     ...shadow.sm,
+  },
+  attachmentMain: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: spacing.sm,
   },
   attIconWrap: {
     width: 48,

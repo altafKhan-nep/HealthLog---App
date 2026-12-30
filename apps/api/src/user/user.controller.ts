@@ -94,7 +94,7 @@ export async function updateProfile(req: AuthedRequest, res: Response) {
     const user = await User.findByIdAndUpdate(
       req.userId,
       { $set: update },
-      { new: true, runValidators: true }
+      { returnDocument: "after", runValidators: true }
     ).select("-passwordHash");
     if (!user) return res.status(404).json({ error: "User not found" });
     return res.json(user);
@@ -138,7 +138,7 @@ export async function uploadProfilePicture(req: AuthedRequest, res: Response) {
     const user = await User.findByIdAndUpdate(
       req.userId,
       { profilePicture: url },
-      { new: true, runValidators: true }
+      { returnDocument: "after", runValidators: true }
     ).select("-passwordHash");
     if (!user) return res.status(404).json({ error: "User not found" });
     return res.json(user);

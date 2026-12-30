@@ -2,6 +2,7 @@ import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import type { Server } from "node:http";
 import mongoose from "mongoose";
+import jwt from "jsonwebtoken";
 
 const TEST_URI = process.env.TEST_MONGODB_URI || "mongodb://127.0.0.1:27017/healthlog_test";
 const testDbName = new URL(TEST_URI).pathname.replace(/^\//, "").split("?")[0];
@@ -682,5 +683,41 @@ describe("HealthLog API", () => {
       body: { imageBase64: "aGVsbG8=", mimeType: "text/plain" },
     });
     assert.equal(unsupportedPicture.status, 400);
+  });
+
+  it("rejects expired or foreign-signed tokens and marks API responses no-store", async () => {
+    const expired = jwt.sign({ sub: owner.id }, process.env.JWT_SECRET!, {
+      algorithm: "HS256",
+      expiresIn: -10,
+    });
+    const expiredRes = await request("/api/visits", { token: expired });
+    assert.equal(expiredRes.status, 401);
+
+    const foreignSecret = "foreign-secret-that-is-at-least-32-characters";
+    const foreign = jwt.sign({ sub: owner.id }, foreignSecret, {
+      algorithm: "HS256",
+      expiresIn: "1h",
+    });
+    const foreignRes = await request("/api/visits", { token: foreign });
+    assert.equal(foreignRes.status, 401);
+
+    const ok = await request("/api/visits", { token: owner.token });
+    assert.equal(ok.status, 200);
+    assert.equal(ok.headers.get("cache-control"), "no-store");
+  });
+
+  it("rate-limits repeated failed login attempts per client IP", async () => {
+    const clientIp = "203.0.113.77";
+    let lastStatus = 0;
+    for (let i = 0; i < 11; i++) {
+      const res = await request("/api/auth/login", {
+        method: "POST",
+        headers: { "X-Forwarded-For": clientIp },
+        body: { email: "nobody@example.com", password: "WrongPassword1!" },
+      });
+      lastStatus = res.status;
+      if (i < 10) assert.equal(res.status, 401, `attempt ${i + 1} should be unauthorized`);
+    }
+    assert.equal(lastStatus, 429);
   });
 });

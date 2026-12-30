@@ -1,5 +1,8 @@
 # HealthLog — Complete Deployment Guide
 
+> For current setup commands, environment variables, verification steps, and known production gaps, start with [`../README.md`](../README.md) and [`Production-Audit-Report.md`](./Production-Audit-Report.md). This guide covers store/backend deployment logistics; some older snippets may lag behind current code.
+
+
 ## Table of Contents
 
 1. [Pre-Deployment Checklist](#1-pre-deployment-checklist)
@@ -88,15 +91,15 @@
 }
 ```
 
-### 2.2 Update API URL for Production
+### 2.2 Configure API URL for Production
 
-```typescript
-// apps/mobile/src/api/client.ts
-const BASE_URL = Platform.select({
-  web: "https://your-api-domain.com",
-  default: "https://your-api-domain.com",
-});
+Set the production API URL in `apps/mobile/.env` (or the EAS build environment) before building. The client reads `EXPO_PUBLIC_API_URL`.
+
+```dotenv
+EXPO_PUBLIC_API_URL=https://your-api-domain.com
 ```
+
+If unset, the client falls back to local development defaults (`http://localhost:4000` on iOS/web, `http://10.0.2.2:4000` on Android emulator). Restart Metro after changing `.env`.
 
 ### 2.3 Install EAS CLI
 
@@ -369,18 +372,20 @@ Key things Apple checks:
 4. Select your healthlog repo
 5. Set environment variables:
 
-```
+```dotenv
 PORT=4000
 MONGODB_URI=mongodb+srv://<user>:<password>@cluster.mongodb.net/healthlog
-JWT_SECRET=<generate-strong-random-string>
+JWT_SECRET=<generate-a-random-secret-of-at-least-32-characters>
+PUBLIC_BASE_URL=https://your-app.up.railway.app
+CORS_ORIGINS=https://your-web-origin.example.com
 CLOUDINARY_CLOUD_NAME=your_cloud_name
 CLOUDINARY_API_KEY=your_api_key
 CLOUDINARY_API_SECRET=your_api_secret
 GROQ_API_KEY=your_groq_key
 ```
 
-6. Railway auto-detects and deploys
-7. Get your URL: `https://your-app.up.railway.app`
+6. Set the root/working directory to `apps/api`, build command `npm install && npm run build`, and start command `npm start`.
+7. Get your URL: `https://your-app.up.railway.app`; set `PUBLIC_BASE_URL` to that HTTPS URL.
 
 **Free tier:** 500 hours/month, sleeps after 30 min inactivity
 
@@ -392,7 +397,7 @@ GROQ_API_KEY=your_groq_key
 4. Settings:
    - Name: `healthlog-api`
    - Runtime: `Node`
-   - Build command: `cd apps/api && npm install`
+   - Build command: `cd apps/api && npm install && npm run build`
    - Start command: `cd apps/api && npm start`
 5. Add environment variables (same as Railway)
 6. Deploy
@@ -532,7 +537,9 @@ mongodb+srv://healthlog_user:<password>@cluster0.xxxxx.mongodb.net/healthlog?ret
 # apps/api/.env
 PORT=4000
 MONGODB_URI=mongodb+srv://healthlog_user:your_password@cluster0.xxxxx.mongodb.net/healthlog?retryWrites=true&w=majority
-JWT_SECRET=your-super-secret-random-string-here
+JWT_SECRET=replace-with-a-random-secret-of-at-least-32-characters
+PUBLIC_BASE_URL=https://your-api-domain.com
+CORS_ORIGINS=https://your-web-origin.example.com
 CLOUDINARY_CLOUD_NAME=your_cloud_name
 CLOUDINARY_API_KEY=your_api_key
 CLOUDINARY_API_SECRET=your_api_secret

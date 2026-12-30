@@ -1,11 +1,17 @@
 import React, { useEffect, useRef } from "react";
-import { ActivityIndicator, View, TouchableOpacity, Text, Image, Linking } from "react-native";
+import { ActivityIndicator, View, Linking } from "react-native";
 import { NavigationContainer, NavigationContainerRef } from "@react-navigation/native";
 import { createNativeStackNavigator } from "@react-navigation/native-stack";
 import { createBottomTabNavigator } from "@react-navigation/bottom-tabs";
 import { Ionicons } from "@expo/vector-icons";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAuth } from "../context/AuthContext";
 import { useTheme } from "../context/ThemeContext";
+import {
+  consumePendingInvite,
+  normalizeInviteCode,
+  savePendingInvite,
+} from "../utils/pendingInvite";
 
 import WelcomeScreen from "../screens/Onboarding/WelcomeScreen";
 import LoginScreen from "../screens/Onboarding/LoginScreen";
@@ -31,6 +37,7 @@ const Tabs = createBottomTabNavigator();
 
 function MainTabs() {
   const { colors } = useTheme();
+  const insets = useSafeAreaInsets();
   return (
     <Tabs.Navigator
       screenOptions={({ route }) => ({
@@ -40,9 +47,9 @@ function MainTabs() {
         tabBarStyle: {
           backgroundColor: colors.surface,
           borderTopColor: colors.border,
-          height: 64,
+          height: 58 + insets.bottom,
           paddingTop: 6,
-          paddingBottom: 8,
+          paddingBottom: Math.max(insets.bottom, 6),
         },
         tabBarLabelStyle: {
           fontSize: 11,
@@ -115,12 +122,16 @@ export default function AppNavigator() {
   const navigationRef = useRef<NavigationContainerRef<any>>(null);
   const prevToken = useRef<string | null>(null);
   const tokenRef = useRef<string | null>(token);
+  const pendingUrlRef = useRef<string | null>(null);
   tokenRef.current = token;
 
   // Parse incoming URLs: healthlog://share/... or https://<host>/share/...
   const handleDeepLink = useRef((url: string) => {
     const nav = navigationRef.current;
-    if (!nav) return;
+    if (!nav || !nav.isReady()) {
+      pendingUrlRef.current = url;
+      return;
+    }
     let path = url;
     const scheme = url.split("://")[0]?.toLowerCase();
     if (scheme !== "healthlog" && scheme !== "http" && scheme !== "https") return;
@@ -128,7 +139,7 @@ export default function AppNavigator() {
     if (scheme === "http" || scheme === "https") {
       try {
         const u = new URL(url);
-        path = u.pathname + (u.pathname.endsWith("/") ? "" : "");
+        path = u.pathname;
       } catch {
         return;
       }
@@ -140,13 +151,24 @@ export default function AppNavigator() {
 
     const reportMatch = path.match(/^share\/report\/([^/?#]+)/);
     if (reportMatch) {
+      pendingUrlRef.current = null;
       nav.navigate("SharedReport", { token: reportMatch[1] });
       return;
     }
     const circleMatch = path.match(/^share\/circle\/([^/?#]+)/);
     if (circleMatch) {
-      // Joining still requires auth — open app if logged in, else go to onboarding
-      nav.navigate(tokenRef.current ? "Main" : "Onboarding");
+      pendingUrlRef.current = null;
+      const code = normalizeInviteCode(circleMatch[1]);
+      if (!code) return;
+      if (tokenRef.current) {
+        nav.navigate("Main", {
+          screen: "CareCircle",
+          params: { inviteCode: code },
+        });
+      } else {
+        void savePendingInvite(code);
+        nav.navigate("Onboarding", { screen: "Login" });
+      }
     }
   }).current;
 
@@ -158,19 +180,29 @@ export default function AppNavigator() {
   useEffect(() => {
     if (isLoading) return;
     try {
-      Linking.getInitialURL().then((url) => {
-        if (url) handleDeepLink(url);
-      });
+      Linking.getInitialURL()
+        .then((url) => {
+          if (url) handleDeepLink(url);
+        })
+        .catch(() => {});
     } catch {}
   }, [isLoading, handleDeepLink]);
 
   useEffect(() => {
     if (isLoading) return;
     const nav = navigationRef.current;
-    if (!nav) return;
+    if (!nav || !nav.isReady()) return;
 
     if (prevToken.current === null && token) {
       nav.reset({ index: 0, routes: [{ name: "Main" }] });
+      void consumePendingInvite().then((code) => {
+        if (code && tokenRef.current && nav.isReady()) {
+          nav.navigate("Main", {
+            screen: "CareCircle",
+            params: { inviteCode: code },
+          });
+        }
+      });
     } else if (prevToken.current && !token) {
       nav.reset({ index: 0, routes: [{ name: "Onboarding" }] });
     }
@@ -186,7 +218,34 @@ export default function AppNavigator() {
   }
 
   return (
-    <NavigationContainer ref={navigationRef}>
+    <NavigationContainer
+      ref={navigationRef}
+      onReady={() => {
+        const nav = navigationRef.current;
+        if (!nav) return;
+        if (prevToken.current === null && tokenRef.current) {
+          nav.reset({ index: 0, routes: [{ name: "Main" }] });
+          prevToken.current = tokenRef.current;
+          const activeToken = tokenRef.current;
+          void consumePendingInvite().then((code) => {
+            if (code && tokenRef.current === activeToken && nav.isReady()) {
+              nav.navigate("Main", {
+                screen: "CareCircle",
+                params: { inviteCode: code },
+              });
+            }
+          });
+        } else if (prevToken.current && !tokenRef.current) {
+          nav.reset({ index: 0, routes: [{ name: "Onboarding" }] });
+          prevToken.current = null;
+        }
+        const pendingUrl = pendingUrlRef.current;
+        if (pendingUrl) {
+          pendingUrlRef.current = null;
+          handleDeepLink(pendingUrl);
+        }
+      }}
+    >
       <RootStack.Navigator
         screenOptions={{ headerShown: false }}
         initialRouteName={token ? "Main" : "Onboarding"}

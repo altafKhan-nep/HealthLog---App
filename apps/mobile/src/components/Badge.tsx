@@ -1,6 +1,6 @@
 import React from "react";
 import { View, Text, StyleSheet } from "react-native";
-import { colors, typography, radius, spacing, ThemeColors } from "../theme/tokens";
+import { typography, radius, spacing, ThemeColors } from "../theme/tokens";
 import { useTheme } from "../context/ThemeContext";
 
 type BadgeVariant = "ready" | "processing" | "error" | "tag";
@@ -27,7 +27,7 @@ export function Badge({ variant, label }: BadgeProps) {
   );
 }
 
-const makeStyles = (colors: ThemeColors) => StyleSheet.create({
+const makeStyles = (_colors: ThemeColors) => StyleSheet.create({
   badge: {
     paddingHorizontal: spacing.sm,
     paddingVertical: 3,

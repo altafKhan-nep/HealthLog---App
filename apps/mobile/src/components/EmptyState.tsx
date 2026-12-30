@@ -1,7 +1,7 @@
 import React from "react";
 import { View, Text, StyleSheet } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
-import { colors, spacing, typography, ThemeColors } from "../theme/tokens";
+import { spacing, typography, ThemeColors } from "../theme/tokens";
 import { Button } from "./Button";
 import { useTheme } from "../context/ThemeContext";
 
@@ -18,10 +18,10 @@ export function EmptyState({ icon, title, message, actionLabel, onAction }: Empt
   const styles = makeStyles(colors);
   return (
     <View style={styles.container}>
-      <View style={styles.iconCircle}>
+      <View style={styles.iconCircle} importantForAccessibility="no">
         <Ionicons name={icon} size={40} color={colors.primary} />
       </View>
-      <Text style={styles.title}>{title}</Text>
+      <Text style={styles.title} accessibilityRole="header">{title}</Text>
       <Text style={styles.message}>{message}</Text>
       {actionLabel && onAction && (
         <Button title={actionLabel} onPress={onAction} style={styles.button} />

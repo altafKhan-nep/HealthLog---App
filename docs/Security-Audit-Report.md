@@ -4,6 +4,8 @@
 **Scope:** `apps/api` (Node/Express API) and `apps/mobile` (React Native / Expo)
 **Type:** Manual code review + live penetration-style testing (no automated scanner)
 
+> Historical baseline. For current fixes, verification results, residual risks, and readiness score, see [`Production-Audit-Report.md`](./Production-Audit-Report.md). References below to `BASE_URL` mean the current `EXPO_PUBLIC_API_URL` configuration.
+
 This report covers the HealthLog personal health-record application. All findings
 were verified against the running API. The vulnerabilities marked **FIXED** have
 been resolved in code and re-tested live. Items under **Remaining Risk** require

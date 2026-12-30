@@ -1,4 +1,4 @@
-import { Platform, Alert } from "react-native";
+import { Platform, Alert, Clipboard, Share } from "react-native";
 
 export async function copyToClipboard(text: string) {
   if (Platform.OS === "web") {
@@ -16,7 +16,6 @@ export async function copyToClipboard(text: string) {
       Alert.alert("Copied", "Copied to clipboard");
     }
   } else {
-    const { Clipboard } = require("react-native");
     Clipboard.setString(text);
     Alert.alert("Copied", "Copied to clipboard");
   }
@@ -35,7 +34,6 @@ export async function shareContent(message: string) {
       Alert.alert("Share", message);
     }
   } else {
-    const { Share } = require("react-native");
     await Share.share({ message });
   }
 }

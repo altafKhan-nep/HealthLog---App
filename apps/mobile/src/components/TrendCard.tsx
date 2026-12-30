@@ -2,8 +2,9 @@ import React from "react";
 import { View, Text, StyleSheet, TouchableOpacity } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import Svg, { Path, Circle } from "react-native-svg";
-import { colors, spacing, typography, radius, shadow, ThemeColors } from "../theme/tokens";
+import { spacing, typography, radius, shadow, ThemeColors } from "../theme/tokens";
 import { useTheme } from "../context/ThemeContext";
+import { TrendStatus } from "../utils/trends";
 
 interface TrendCardProps {
   icon: string;
@@ -12,7 +13,7 @@ interface TrendCardProps {
   unit: string;
   subtitle: string;
   statusLabel: string;
-  statusType: "normal" | "high" | "low";
+  statusType: TrendStatus;
   sparklineData: number[];
   onPress?: () => void;
 }
@@ -28,6 +29,9 @@ function MiniSparkline({ data, color, styles }: { data: number[]; color: string;
     x: (i / (data.length - 1)) * w,
     y: h - ((v - min) / range) * (h - 8) - 4,
   }));
+  if (!points.every((p) => Number.isFinite(p.x) && Number.isFinite(p.y))) {
+    return <View style={styles.sparklineEmpty} />;
+  }
   const d = points.map((p, i) => `${i === 0 ? "M" : "L"} ${p.x} ${p.y}`).join(" ");
   const lastPoint = points[points.length - 1];
 
@@ -52,12 +56,13 @@ export function TrendCard({
 }: TrendCardProps) {
   const { colors } = useTheme();
   const styles = makeStyles(colors);
-  const STATUS_CONFIG = {
+  const STATUS_CONFIG: Record<TrendStatus, { color: string; bg: string }> = {
     normal: { color: colors.statusReady, bg: colors.statusReadyBg },
     high: { color: colors.statusError, bg: colors.statusErrorBg },
     low: { color: colors.statusProcessing, bg: colors.statusProcessingBg },
+    unknown: { color: colors.textSecondary, bg: colors.divider },
   };
-  const statusConfig = STATUS_CONFIG[statusType];
+  const statusConfig = STATUS_CONFIG[statusType] || STATUS_CONFIG.unknown;
 
   return (
     <TouchableOpacity
