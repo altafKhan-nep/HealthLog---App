@@ -40,11 +40,16 @@ export async function uploadToCloudinary(
 }
 
 /**
- * Delete a file from Cloudinary by public ID.
+ * Delete a file from Cloudinary by public ID. PDFs are uploaded with
+ * resource_type "raw", so callers must pass the matching type or deletion is a
+ * silent no-op in Cloudinary (the asset would remain accessible).
  */
-export async function deleteFromCloudinary(publicId: string): Promise<void> {
+export async function deleteFromCloudinary(
+  publicId: string,
+  resourceType: "image" | "raw" | "video" = "image"
+): Promise<void> {
   ensureCloudinaryConfig();
-  await cloudinary.uploader.destroy(publicId);
+  await cloudinary.uploader.destroy(publicId, { resource_type: resourceType });
 }
 
 export default cloudinary;

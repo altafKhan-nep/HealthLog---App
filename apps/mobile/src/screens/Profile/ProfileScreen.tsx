@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from "react";
 import {
   View, Text, StyleSheet, ScrollView, TouchableOpacity, TextInput, Alert, Image, Platform,
-  ActivityIndicator,
+  ActivityIndicator, Modal, Share,
 } from "react-native";
 import { useNavigation } from "@react-navigation/native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -87,6 +87,10 @@ export default function ProfileScreen() {
   const [uploadingPicture, setUploadingPicture] = useState(false);
   const [showBloodType, setShowBloodType] = useState(false);
   const [showGender, setShowGender] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const [deleteModalVisible, setDeleteModalVisible] = useState(false);
+  const [deletePassword, setDeletePassword] = useState("");
+  const [deleting, setDeleting] = useState(false);
 
   const fetchProfile = async () => {
     setLoading(true);
@@ -233,6 +237,62 @@ export default function ProfileScreen() {
     });
     if (!result.canceled && result.assets[0]) {
       await uploadPicture(result.assets[0]);
+    }
+  };
+
+  const handleExportData = async () => {
+    if (exporting) return;
+    setExporting(true);
+    try {
+      const res = await apiClient.get("/api/user/export", { timeout: 60000 });
+      const json = JSON.stringify(res.data, null, 2);
+      const fileName = `healthlog-export-${new Date().toISOString().slice(0, 10)}.json`;
+      if (Platform.OS === "web") {
+        const blob = new Blob([json], { type: "application/json" });
+        const url = URL.createObjectURL(blob);
+        const anchor = document.createElement("a");
+        anchor.href = url;
+        anchor.download = fileName;
+        document.body.appendChild(anchor);
+        anchor.click();
+        anchor.remove();
+        URL.revokeObjectURL(url);
+        Alert.alert("Export ready", "Your health data has been downloaded as a JSON file.");
+      } else {
+        await Share.share({ title: "HealthLog data export", message: json });
+      }
+    } catch (err) {
+      Alert.alert("Export failed", getApiErrorMessage(err, "Could not export your data. Please try again."));
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const closeDeleteModal = () => {
+    if (deleting) return;
+    setDeleteModalVisible(false);
+    setDeletePassword("");
+  };
+
+  const confirmDeleteAccount = async () => {
+    if (!deletePassword) {
+      Alert.alert("Password required", "Enter your password to delete your account.");
+      return;
+    }
+    setDeleting(true);
+    try {
+      await apiClient.delete("/api/user/account", { data: { password: deletePassword } });
+      setDeleteModalVisible(false);
+      setDeletePassword("");
+      Alert.alert(
+        "Account deleted",
+        "Your HealthLog account and all associated data have been permanently deleted.",
+        [{ text: "OK", onPress: () => void signOut() }]
+      );
+    } catch (err) {
+      Alert.alert("Could not delete account", getApiErrorMessage(err, "Please try again."));
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -583,6 +643,39 @@ export default function ProfileScreen() {
         )}
       </View>
 
+      <View style={[styles.section, shadow.sm]}>
+        <Text style={styles.sectionTitle}>Data & Privacy</Text>
+        <Text style={styles.privacyHint}>
+          Download a copy of your HealthLog data, or permanently delete your account and all of its records.
+        </Text>
+        <TouchableOpacity
+          style={styles.dataButton}
+          onPress={handleExportData}
+          disabled={exporting || deleting}
+          accessibilityRole="button"
+          accessibilityLabel="Export my data"
+        >
+          {exporting ? (
+            <ActivityIndicator size="small" color={colors.primary} />
+          ) : (
+            <Ionicons name="download-outline" size={20} color={colors.primary} />
+          )}
+          <Text style={styles.dataButtonText}>
+            {exporting ? "Preparing export..." : "Export My Data"}
+          </Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          style={[styles.dataButton, styles.deleteButton]}
+          onPress={() => setDeleteModalVisible(true)}
+          disabled={exporting || deleting}
+          accessibilityRole="button"
+          accessibilityLabel="Delete my account"
+        >
+          <Ionicons name="trash-outline" size={20} color={colors.statusError} />
+          <Text style={[styles.dataButtonText, styles.deleteButtonText]}>Delete Account</Text>
+        </TouchableOpacity>
+      </View>
+
       {editing && (
         <Button
           title={saving ? "Saving..." : uploadingPicture ? "Uploading photo..." : "Save Profile"}
@@ -600,6 +693,52 @@ export default function ProfileScreen() {
       <Text style={styles.version}>HealthLog v1.0.0</Text>
         </>
       )}
+
+      <Modal
+        visible={deleteModalVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={closeDeleteModal}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalCard}>
+            <Text style={styles.modalTitle}>Delete your account?</Text>
+            <Text style={styles.modalBody}>
+              This permanently deletes your profile, visits, uploaded reports, share links, and care-circle
+              connections. This action cannot be undone.
+            </Text>
+            <TextInput
+              style={styles.input}
+              value={deletePassword}
+              onChangeText={setDeletePassword}
+              placeholder="Enter your password to confirm"
+              placeholderTextColor={colors.textSecondary}
+              secureTextEntry
+              autoCapitalize="none"
+              autoCorrect={false}
+              editable={!deleting}
+            />
+            <View style={styles.modalActions}>
+              <TouchableOpacity
+                style={styles.modalCancelButton}
+                onPress={closeDeleteModal}
+                disabled={deleting}
+              >
+                <Text style={styles.modalCancelText}>Cancel</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.modalDeleteButton, deleting && { opacity: 0.6 }]}
+                onPress={confirmDeleteAccount}
+                disabled={deleting}
+              >
+                <Text style={styles.modalDeleteText}>
+                  {deleting ? "Deleting..." : "Delete Account"}
+                </Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </ScrollView>
   );
 }
@@ -679,6 +818,36 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   optionSelected: { backgroundColor: colors.primary, borderColor: colors.primary },
   optionText: { ...typography.bodyMedium, color: colors.textPrimary },
   optionTextSelected: { color: colors.textInverse },
+  privacyHint: { ...typography.caption, color: colors.textSecondary, marginBottom: spacing.md, lineHeight: 18 },
+  dataButton: {
+    flexDirection: "row", alignItems: "center", justifyContent: "center", gap: spacing.sm,
+    padding: spacing.md, borderRadius: radius.sm, borderWidth: 1, borderColor: colors.border,
+    backgroundColor: colors.background, marginBottom: spacing.sm,
+  },
+  dataButtonText: { ...typography.bodyMedium, color: colors.primary, fontWeight: "600" },
+  deleteButton: { borderColor: colors.statusError, backgroundColor: colors.statusErrorBg, marginBottom: 0 },
+  deleteButtonText: { color: colors.statusError },
+  modalBackdrop: {
+    flex: 1, backgroundColor: "rgba(0,0,0,0.55)",
+    alignItems: "center", justifyContent: "center", padding: spacing.lg,
+  },
+  modalCard: {
+    width: "100%", maxWidth: 420, backgroundColor: colors.surface, borderRadius: radius.card,
+    padding: spacing.lg, borderWidth: 1, borderColor: colors.border,
+  },
+  modalTitle: { ...typography.heading, color: colors.textPrimary, marginBottom: spacing.sm },
+  modalBody: { ...typography.body, color: colors.textSecondary, marginBottom: spacing.md, lineHeight: 20 },
+  modalActions: { flexDirection: "row", gap: spacing.sm, marginTop: spacing.md },
+  modalCancelButton: {
+    flex: 1, paddingVertical: spacing.md, borderRadius: radius.sm, alignItems: "center",
+    borderWidth: 1, borderColor: colors.border, backgroundColor: colors.background,
+  },
+  modalCancelText: { ...typography.bodyMedium, color: colors.textPrimary },
+  modalDeleteButton: {
+    flex: 1, paddingVertical: spacing.md, borderRadius: radius.sm, alignItems: "center",
+    backgroundColor: colors.statusError,
+  },
+  modalDeleteText: { ...typography.bodyMedium, color: colors.textInverse, fontWeight: "600" },
   saveButton: { marginTop: spacing.md },
   logoutButton: {
     flexDirection: "row", alignItems: "center", justifyContent: "center",

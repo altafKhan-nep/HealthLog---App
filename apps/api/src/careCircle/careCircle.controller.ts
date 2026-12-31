@@ -5,6 +5,7 @@ import { Visit } from "../visits/visit.model";
 import { CareCircleRequest } from "./careCircleRequest.model";
 import { AuthedRequest } from "../middleware/requireAuth";
 import { getPublicBaseUrl } from "../config";
+import { recordAudit } from "../audit/audit";
 import { isNonEmptyString, isValidObjectId, isStringWithin } from "../utils/validation";
 
 const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -54,6 +55,11 @@ export async function generateInviteCode(req: AuthedRequest, res: Response) {
       role: cleanRole,
       status: "pending",
       expiresAt,
+    });
+
+    await recordAudit("care_circle.invite_generated", req, {
+      userId: req.userId,
+      metadata: { requestId: String(request._id), expiresInDays: days },
     });
 
     const publicBase = getPublicBaseUrl(`${req.protocol}://${req.get("host")}`);
@@ -120,6 +126,11 @@ export async function joinWithCode(req: AuthedRequest, res: Response) {
       role: cleanRole,
       status: "pending",
       expiresAt: invite.expiresAt,
+    });
+
+    await recordAudit("care_circle.join_requested", req, {
+      userId: req.userId,
+      metadata: { ownerId: invite.ownerId.toString() },
     });
 
     return res.json({ message: "Request sent! Waiting for approval.", ownerName: owner.name });
@@ -200,6 +211,11 @@ export async function handleApprove(req: AuthedRequest, res: Response) {
       ),
     ]);
 
+    await recordAudit("care_circle.member_approved", req, {
+      userId: req.userId,
+      metadata: { memberId: request.requesterId.toString() },
+    });
+
     return res.json({ message: "Request approved" });
   } catch (err) {
     console.error("[careCircle] approve error:", err);
@@ -227,6 +243,11 @@ export async function handleDecline(req: AuthedRequest, res: Response) {
       }
       return res.status(400).json({ error: "Request already handled" });
     }
+
+    await recordAudit("care_circle.request_declined", req, {
+      userId: req.userId,
+      metadata: { requestId: String(request._id) },
+    });
 
     return res.json({ message: "Request declined" });
   } catch (err) {
@@ -262,6 +283,11 @@ export async function removeMember(req: AuthedRequest, res: Response) {
       },
       { $set: { status: "declined" } }
     );
+
+    await recordAudit("care_circle.member_removed", req, {
+      userId: req.userId,
+      metadata: { memberId },
+    });
 
     return res.json({ message: "Member removed" });
   } catch (err) {

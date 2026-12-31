@@ -3,6 +3,8 @@ import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import { User } from "./auth.model";
 import { getJwtSecret } from "../config";
+import { AuthedRequest } from "../middleware/requireAuth";
+import { recordAudit } from "../audit/audit";
 import {
   isNonEmptyString,
   isValidEmail,
@@ -13,8 +15,12 @@ import {
 const TOKEN_EXPIRY = "7d";
 const BCRYPT_ROUNDS = 12;
 
-function signToken(userId: string): string {
-  return jwt.sign({ sub: userId }, getJwtSecret(), { expiresIn: TOKEN_EXPIRY, algorithm: "HS256" });
+function signToken(userId: string, tokenVersion = 0): string {
+  return jwt.sign(
+    { sub: userId, ver: tokenVersion },
+    getJwtSecret(),
+    { expiresIn: TOKEN_EXPIRY, algorithm: "HS256" }
+  );
 }
 
 function publicUser(user: any) {
@@ -55,8 +61,10 @@ export async function signup(req: Request, res: Response) {
       passwordHash,
     });
 
+    await recordAudit("auth.signup", req, { userId: user._id.toString() });
+
     return res.status(201).json({
-      token: signToken(user._id.toString()),
+      token: signToken(user._id.toString(), user.tokenVersion ?? 0),
       user: publicUser(user),
     });
   } catch (err: any) {
@@ -81,20 +89,45 @@ export async function login(req: Request, res: Response) {
 
     const user = await User.findOne({ email: email.trim().toLowerCase() });
     if (!user) {
+      await recordAudit("auth.login_failed", req, { metadata: { reason: "unknown_email" } });
       return res.status(401).json({ error: "Invalid email or password" });
     }
 
     const passwordMatches = await bcrypt.compare(password, user.passwordHash);
     if (!passwordMatches) {
+      await recordAudit("auth.login_failed", req, {
+        userId: user._id.toString(),
+        metadata: { reason: "bad_password" },
+      });
       return res.status(401).json({ error: "Invalid email or password" });
     }
 
+    await recordAudit("auth.login", req, { userId: user._id.toString() });
+
     return res.json({
-      token: signToken(user._id.toString()),
+      token: signToken(user._id.toString(), user.tokenVersion ?? 0),
       user: publicUser(user),
     });
   } catch (err) {
     console.error("[auth] login error:", err);
     return res.status(500).json({ error: "Something went wrong logging in" });
+  }
+}
+
+/** POST /api/auth/logout — revoke all JWTs issued to this account so far */
+export async function logout(req: AuthedRequest, res: Response) {
+  try {
+    const user = await User.findByIdAndUpdate(
+      req.userId,
+      { $inc: { tokenVersion: 1 } },
+      { returnDocument: "after" }
+    ).select("tokenVersion");
+    if (!user) return res.status(404).json({ error: "User not found" });
+
+    await recordAudit("auth.logout", req, { userId: req.userId });
+    return res.json({ message: "Logged out" });
+  } catch (err) {
+    console.error("[auth] logout error:", err);
+    return res.status(500).json({ error: "Failed to logout" });
   }
 }

@@ -720,4 +720,112 @@ describe("HealthLog API", () => {
     }
     assert.equal(lastStatus, 429);
   });
+
+  it("revokes all existing tokens on logout and lets the user sign in again", async () => {
+    const headers = { "X-Forwarded-For": "198.51.100.10" };
+    const signupRes = await request("/api/auth/signup", {
+      method: "POST",
+      headers,
+      body: { name: "Session User", email: "session@example.com", password: "Password123!" },
+    });
+    assert.equal(signupRes.status, 201);
+    const firstToken = signupRes.data.token as string;
+
+    assert.equal((await request("/api/visits", { token: firstToken, headers })).status, 200);
+
+    const logout = await request("/api/auth/logout", { method: "POST", token: firstToken, headers });
+    assert.equal(logout.status, 200);
+
+    const revoked = await request("/api/visits", { token: firstToken, headers });
+    assert.equal(revoked.status, 401);
+    assert.match(revoked.data.error, /revoked/i);
+
+    const login = await request("/api/auth/login", {
+      method: "POST",
+      headers,
+      body: { email: "session@example.com", password: "Password123!" },
+    });
+    assert.equal(login.status, 200);
+    assert.equal((await request("/api/visits", { token: login.data.token, headers })).status, 200);
+    assert.equal((await request("/api/visits", { token: firstToken, headers })).status, 401);
+  });
+
+  it("exports all user data and permanently deletes the account with password confirmation", async () => {
+    const headers = { "X-Forwarded-For": "198.51.100.11" };
+    const signupRes = await request("/api/auth/signup", {
+      method: "POST",
+      headers,
+      body: { name: "Export User", email: "export@example.com", password: "Password123!" },
+    });
+    assert.equal(signupRes.status, 201);
+    const token = signupRes.data.token as string;
+    const userId = String(signupRes.data.user.id);
+
+    const hospital = await request("/api/hospitals", {
+      method: "POST",
+      token,
+      headers,
+      body: { name: "Export Clinic", location: "Kathmandu", type: "clinic" },
+    });
+    assert.equal(hospital.status, 201);
+    const visit = await request("/api/visits", {
+      method: "POST",
+      token,
+      headers,
+      body: {
+        hospitalId: hospital.data._id,
+        visitDate: "2026-05-10T12:00:00.000Z",
+        doctorName: "Dr. Export",
+      },
+    });
+    assert.equal(visit.status, 201);
+
+    const exported = await request("/api/user/export", { token, headers });
+    assert.equal(exported.status, 200);
+    assert.match(exported.headers.get("content-disposition") || "", /attachment; filename="healthlog-export-/);
+    assert.equal(exported.data.formatVersion, 1);
+    assert.equal(exported.data.profile.email, "export@example.com");
+    assert.equal(exported.data.profile.passwordHash, undefined);
+    assert.equal(exported.data.profile.password, undefined);
+    assert.equal(exported.data.visits.length, 1);
+    assert.equal(exported.data.hospitals.length, 1);
+    assert.ok(Array.isArray(exported.data.activity));
+    assert.ok(exported.data.activity.some((entry: any) => entry.action === "auth.signup"));
+
+    const noPassword = await request("/api/user/account", { method: "DELETE", token, headers, body: {} });
+    assert.equal(noPassword.status, 400);
+
+    const wrongPassword = await request("/api/user/account", {
+      method: "DELETE",
+      token,
+      headers,
+      body: { password: "WrongPassword1!" },
+    });
+    assert.equal(wrongPassword.status, 401);
+
+    const deleted = await request("/api/user/account", {
+      method: "DELETE",
+      token,
+      headers,
+      body: { password: "Password123!" },
+    });
+    assert.equal(deleted.status, 200);
+
+    assert.equal((await request("/api/user/profile", { token, headers })).status, 401);
+    const loginAfterDelete = await request("/api/auth/login", {
+      method: "POST",
+      headers,
+      body: { email: "export@example.com", password: "Password123!" },
+    });
+    assert.equal(loginAfterDelete.status, 401);
+
+    const userObjectId = new mongoose.Types.ObjectId(userId);
+    const counts = await Promise.all([
+      mongoose.connection.collection("users").countDocuments({ _id: userObjectId }),
+      mongoose.connection.collection("visits").countDocuments({ userId: userObjectId }),
+      mongoose.connection.collection("hospitals").countDocuments({ userId: userObjectId }),
+      mongoose.connection.collection("auditlogs").countDocuments({ userId: userObjectId }),
+    ]);
+    assert.deepEqual(counts, [0, 0, 0, 0]);
+  });
 });

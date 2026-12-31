@@ -1,13 +1,12 @@
 import { Response } from "express";
 import mongoose from "mongoose";
-// @ts-expect-error - pdf-parse ships without bundled TypeScript types
-import pdfParse from "pdf-parse";
 import { Hospital } from "../hospitals/hospital.model";
 import { Visit } from "./visit.model";
 import { User } from "../auth/auth.model";
 import { AuthedRequest } from "../middleware/requireAuth";
 import { uploadToCloudinary, deleteFromCloudinary } from "../careCircle/config/cloudinary";
-import { extractTextFromImage, extractReportFields, generatePlainLanguageSummary } from "../careCircle/config/groq";
+import { enqueueReportProcessing } from "./processing";
+import { recordAudit } from "../audit/audit";
 import {
   isStringWithin,
   isValidDate,
@@ -27,7 +26,10 @@ const ALLOWED_MIME_TYPES = new Set([
   "application/pdf",
 ]);
 const BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
-const OWNER_FETCH_TIMEOUT_MS = 30_000;
+
+function cloudinaryResourceType(fileType: string): "image" | "raw" {
+  return fileType.startsWith("image/") ? "image" : "raw";
+}
 
 function validateUpload(mimeType: string, byteLength: number): string | null {
   if (!ALLOWED_MIME_TYPES.has(mimeType)) {
@@ -155,6 +157,11 @@ export async function createVisit(req: AuthedRequest, res: Response) {
       $min: { firstVisitDate: parsedDate },
     });
 
+    await recordAudit("visit.created", req, {
+      userId: req.userId,
+      metadata: { visitId: visit._id.toString() },
+    });
+
     const populated = await visit.populate("hospitalId", "name location type");
     return res.status(201).json(populated);
   } catch (err) {
@@ -203,11 +210,21 @@ export async function uploadAttachment(req: AuthedRequest, res: Response) {
     });
     visit.status = "processing";
     visit.entryMethod = "scan";
+    visit.processingVersion = (visit.processingVersion ?? 0) + 1;
     await visit.save();
 
-    void processReport(visit._id.toString(), url, mimeType, fileBuffer).catch((err) =>
-      console.error("[pipeline] processing error:", err)
-    );
+    enqueueReportProcessing({
+      visitId: visit._id.toString(),
+      fileUrl: url,
+      fileType: mimeType,
+      version: visit.processingVersion,
+      fileBuffer,
+    });
+
+    await recordAudit("visit.attachment_uploaded", req, {
+      userId: req.userId,
+      metadata: { visitId: visit._id.toString(), fileType: mimeType },
+    });
 
     return res.json(visit);
   } catch (err) {
@@ -278,14 +295,24 @@ export async function uploadBatchAttachments(req: AuthedRequest, res: Response) 
     visit.attachments.push(...uploaded);
     visit.status = "processing";
     visit.entryMethod = "scan";
+    visit.processingVersion = (visit.processingVersion ?? 0) + 1;
     await visit.save();
 
     const visitIdStr = visit._id.toString();
     for (const p of toProcess) {
-      void processReport(visitIdStr, p.url, p.mimeType, p.fileBuffer).catch((err) =>
-        console.error("[pipeline] processing error:", err)
-      );
+      enqueueReportProcessing({
+        visitId: visitIdStr,
+        fileUrl: p.url,
+        fileType: p.mimeType,
+        version: visit.processingVersion,
+        fileBuffer: p.fileBuffer,
+      });
     }
+
+    await recordAudit("visit.attachments_uploaded", req, {
+      userId: req.userId,
+      metadata: { visitId: visitIdStr, count: uploaded.length },
+    });
 
     const populated = await visit.populate("hospitalId", "name location type");
     return res.json({
@@ -296,83 +323,6 @@ export async function uploadBatchAttachments(req: AuthedRequest, res: Response) 
   } catch (err) {
     console.error("[visits] batch attachment error:", err);
     return res.status(500).json({ error: "Failed to upload attachments" });
-  }
-}
-
-async function fetchFileBuffer(url: string): Promise<Buffer> {
-  if (!/^https:\/\//i.test(url) && !/^http:\/\//i.test(url)) {
-    throw new Error("Unsupported attachment URL");
-  }
-  const response = await fetch(url, { signal: AbortSignal.timeout(OWNER_FETCH_TIMEOUT_MS) });
-  if (!response.ok) {
-    throw new Error(`Failed to fetch attachment (${response.status})`);
-  }
-  return Buffer.from(await response.arrayBuffer());
-}
-
-/** Background: OCR → extract → summarize */
-async function processReport(visitId: string, fileUrl: string, fileType: string, fileBuffer?: Buffer) {
-  const visit = await Visit.findById(visitId);
-  if (!visit) return;
-
-  const finalize = async (extractedFields: unknown, doctorName?: string) => {
-    const update: Record<string, unknown> = { $set: { extractedFields, status: "ready" } };
-    if (doctorName) (update.$set as Record<string, unknown>).doctorName = doctorName;
-    await Visit.findByIdAndUpdate(visitId, update, { returnDocument: "after" });
-  };
-
-  try {
-    let ocrText = "";
-
-    if (fileType === "application/pdf" || fileType === "pdf") {
-      console.log("[pipeline] processing PDF...");
-      const buffer = fileBuffer ?? (await fetchFileBuffer(fileUrl));
-      const pdfData = await pdfParse(buffer);
-      ocrText = pdfData.text || "";
-      console.log("[pipeline] PDF text extracted:", ocrText.length, "chars");
-    } else {
-      const buffer = fileBuffer ?? (await fetchFileBuffer(fileUrl));
-      const base64 = buffer.toString("base64");
-      ocrText = await extractTextFromImage(base64, fileType);
-    }
-
-    if (!ocrText.trim()) {
-      await finalize({
-        diagnosis: null,
-        medication: null,
-        plainLanguageSummary: fileType.includes("pdf")
-          ? "PDF uploaded successfully. Text extraction returned no content. You can view the PDF in the visit details."
-          : "Report photo uploaded successfully. AI text extraction is not available for this image type. You can view the photo in the visit details.",
-        testResults: [],
-      });
-      console.log("[pipeline] no text extracted, saved as ready");
-      return;
-    }
-
-    const extractedFields = await extractReportFields(ocrText);
-    const plainLanguageSummary = await generatePlainLanguageSummary(ocrText, extractedFields);
-    const doctorName =
-      !visit.doctorName && extractedFields.doctorName ? extractedFields.doctorName.slice(0, 150) : undefined;
-
-    await finalize(
-      {
-        diagnosis: extractedFields.diagnosis,
-        medication: extractedFields.medication,
-        plainLanguageSummary,
-        testResults: extractedFields.testResults,
-      },
-      doctorName
-    );
-    console.log("[pipeline] processing complete, status: ready");
-  } catch (err) {
-    console.error("[pipeline] failed:", err instanceof Error ? err.message : err);
-    await finalize({
-      diagnosis: null,
-      medication: null,
-      plainLanguageSummary:
-        "Report uploaded. AI processing encountered an error. Please consult your doctor for interpretation.",
-      testResults: [],
-    });
   }
 }
 
@@ -505,6 +455,11 @@ export async function updateVisit(req: AuthedRequest, res: Response) {
       await recomputeHospitalStats(oldHospitalId);
     }
 
+    await recordAudit("visit.updated", req, {
+      userId: req.userId,
+      metadata: { visitId: visit._id.toString() },
+    });
+
     const populated = await visit.populate("hospitalId", "name location type");
     return res.json(populated);
   } catch (err) {
@@ -527,13 +482,17 @@ export async function deleteVisit(req: AuthedRequest, res: Response) {
 
     for (const att of visit.attachments) {
       try {
-        await deleteFromCloudinary(att.cloudinaryPublicId);
+        await deleteFromCloudinary(att.cloudinaryPublicId, cloudinaryResourceType(att.fileType));
       } catch (e) {
         console.error("[visits] failed to delete attachment:", att.cloudinaryPublicId);
       }
     }
 
     await recomputeHospitalStats(hospitalId);
+    await recordAudit("visit.deleted", req, {
+      userId: req.userId,
+      metadata: { visitId: visit._id.toString() },
+    });
     return res.json({ message: "Visit deleted" });
   } catch (err) {
     console.error("[visits] delete error:", err);
@@ -562,38 +521,47 @@ export async function deleteAttachment(req: AuthedRequest, res: Response) {
 
     if (attachment?.cloudinaryPublicId) {
       try {
-        await deleteFromCloudinary(attachment.cloudinaryPublicId);
+        await deleteFromCloudinary(
+          attachment.cloudinaryPublicId,
+          cloudinaryResourceType(attachment.fileType || "")
+        );
       } catch (e) {
         console.error("[visits] failed to delete attachment from cloudinary:", attachment.cloudinaryPublicId);
       }
     }
 
+    // Bump the version so any in-flight processing of the deleted file cannot
+    // write results after this request completes.
+    visit.processingVersion = (visit.processingVersion ?? 0) + 1;
+    visit.extractedFields = {
+      diagnosis: null,
+      medication: null,
+      plainLanguageSummary: null,
+      testResults: [],
+    };
+
     const remaining = visit.attachments[0];
     if (remaining) {
       // Re-run extraction against the remaining source document so the stored
       // summary/results never describe a file the user just deleted.
-      visit.extractedFields = {
-        diagnosis: null,
-        medication: null,
-        plainLanguageSummary: null,
-        testResults: [],
-      };
       visit.status = "processing";
       visit.entryMethod = "scan";
       await visit.save();
-      void processReport(visit._id.toString(), remaining.fileUrl, remaining.fileType).catch((err) =>
-        console.error("[pipeline] reprocess error:", err)
-      );
+      enqueueReportProcessing({
+        visitId: visit._id.toString(),
+        fileUrl: remaining.fileUrl,
+        fileType: remaining.fileType,
+        version: visit.processingVersion,
+      });
     } else {
-      visit.extractedFields = {
-        diagnosis: null,
-        medication: null,
-        plainLanguageSummary: null,
-        testResults: [],
-      };
       visit.status = "ready";
       await visit.save();
     }
+
+    await recordAudit("visit.attachment_deleted", req, {
+      userId: req.userId,
+      metadata: { visitId: visit._id.toString(), attachmentIndex: attIndex },
+    });
 
     const populated = await visit.populate({ path: "hospitalId", select: "name location type isGlobal" });
     return res.json(populated);

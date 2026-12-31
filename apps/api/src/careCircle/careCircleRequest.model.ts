@@ -26,6 +26,9 @@ const careCircleRequestSchema = new Schema<ICareCircleRequest>(
 careCircleRequestSchema.index({ ownerId: 1, status: 1 });
 careCircleRequestSchema.index({ code: 1, status: 1 });
 careCircleRequestSchema.index({ ownerId: 1, requesterId: 1, status: 1 });
+// Membership lives on User.careCircleMembers, so expired/invite request records
+// can be cleaned up automatically.
+careCircleRequestSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
 
 export const CareCircleRequest = model<ICareCircleRequest>(
   "CareCircleRequest",

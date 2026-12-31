@@ -5,6 +5,7 @@ import { Visit } from "../visits/visit.model";
 import { User } from "../auth/auth.model";
 import { AuthedRequest } from "../middleware/requireAuth";
 import { getPublicBaseUrl } from "../config";
+import { recordAudit } from "../audit/audit";
 import { isValidObjectId, isValidDate } from "../utils/validation";
 
 const TOKEN_RE = /^[a-f0-9]{24,128}$/;
@@ -71,6 +72,11 @@ export async function createShareLink(req: AuthedRequest, res: Response) {
       expiresAt,
     });
 
+    await recordAudit("share_link.created", req, {
+      userId: req.userId,
+      metadata: { scope, linkId: link._id.toString() },
+    });
+
     const publicBase = getPublicBaseUrl(`${req.protocol}://${req.get("host")}`);
     return res.status(201).json({
       ...link.toObject(),
@@ -113,6 +119,11 @@ export async function createVisitShareLink(req: AuthedRequest, res: Response) {
       expiresAt,
     });
 
+    await recordAudit("share_link.visit_created", req, {
+      userId: req.userId,
+      metadata: { visitId, linkId: link._id.toString() },
+    });
+
     const publicBase = getPublicBaseUrl(`${req.protocol}://${req.get("host")}`);
     const shareUrl = `${publicBase}/share/report/${token}`;
 
@@ -146,6 +157,10 @@ export async function revokeShareLink(req: AuthedRequest, res: Response) {
     }
     const link = await ShareLink.findOneAndDelete({ _id: req.params.id, userId: req.userId });
     if (!link) return res.status(404).json({ error: "Share link not found" });
+    await recordAudit("share_link.revoked", req, {
+      userId: req.userId,
+      metadata: { linkId: String(link._id) },
+    });
     return res.json({ message: "Share link revoked" });
   } catch (err) {
     console.error("[shareLinks] revoke error:", err);

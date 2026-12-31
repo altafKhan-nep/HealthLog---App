@@ -9,6 +9,7 @@ export interface IVisit extends Document {
   tag: "consultation" | "lab_test" | "prescription" | "vaccination" | "surgery" | "other";
   status: "processing" | "ready" | "failed";
   entryMethod: "scan" | "manual";
+  processingVersion: number;
   attachments: Array<{
     fileUrl: string;
     fileType: string;
@@ -46,6 +47,9 @@ const visitSchema = new Schema<IVisit>(
     },
     status: { type: String, enum: ["processing", "ready", "failed"], default: "ready" },
     entryMethod: { type: String, enum: ["scan", "manual"], default: "manual" },
+    // Background report jobs carry the version they started with; stale jobs
+    // cannot overwrite results after a newer upload or attachment deletion.
+    processingVersion: { type: Number, default: 0 },
     attachments: [
       {
         fileUrl: { type: String, required: true },

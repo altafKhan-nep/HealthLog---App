@@ -164,7 +164,7 @@ npm test
 npx expo export --platform web --output-dir /tmp/healthlog-web-build
 ```
 
-CI runs API typecheck, lint, build, and 12 integration tests (with a MongoDB 7 service container), plus mobile typecheck, lint, 7 utility unit tests, and a critical-only production dependency audit for both apps. See `.github/workflows/ci.yml`.
+CI runs API typecheck, lint, build, and 14 integration tests (with a MongoDB 7 service container), plus mobile typecheck, lint, 7 utility unit tests, and a critical-only production dependency audit for both apps. See `.github/workflows/ci.yml`.
 
 Dependency status: `npm audit --omit=dev` reports 0 vulnerabilities for the API. The mobile app has 0 critical vulnerabilities; remaining high-severity advisories are transitive build/runtime dependencies pinned by Expo SDK 54 (e.g., `tar`, `postcss`, `image-size`, `react-native-svg`'s CSS parser). Track them via Expo SDK upgrades rather than forcing incompatible overrides.
 
@@ -175,8 +175,8 @@ All routes except health, auth, public share API/HTML, and static assets require
 | Area | Endpoints |
 |---|---|
 | Health | `GET /health` |
-| Auth | `POST /api/auth/signup`, `POST /api/auth/login` |
-| Profile | `GET/PUT /api/user/profile`, `POST /api/user/profile/picture` |
+| Auth | `POST /api/auth/signup`, `POST /api/auth/login`, `POST /api/auth/logout` |
+| Profile | `GET/PUT /api/user/profile`, `POST /api/user/profile/picture`, `GET /api/user/export`, `DELETE /api/user/account` |
 | Hospitals | `GET/POST /api/hospitals`, `GET/PUT/DELETE /api/hospitals/:id`, `GET /api/hospitals/visited`, `GET /api/hospitals/:id/visits`, `GET /api/hospitals/:id/doctors` |
 | Visits | `GET/POST /api/visits`, `GET/PUT/DELETE /api/visits/:id`, attachment upload/delete and batch upload |
 | Trends | `GET /api/trends`, `GET /api/trends/summary`, `GET /api/trends/:testName` |
@@ -187,7 +187,10 @@ All routes except health, auth, public share API/HTML, and static assets require
 ## Security Model
 
 - Passwords are hashed with bcrypt (cost 12); responses exclude `passwordHash`.
-- JWT secrets are validated at startup; tokens use `HS256` and reject malformed/foreign identities.
+- JWT secrets are validated at startup; tokens use `HS256` and reject malformed/foreign identities. Logout increments a per-user `tokenVersion`, revoking all previously issued tokens; login issues a new token.
+- Account data export (`GET /api/user/export`) and password-confirmed permanent deletion (`DELETE /api/user/account`) are available in the API and Profile screen. Deletion removes owned records and best-effort deletes Cloudinary assets (image vs raw PDF resource types).
+- Sensitive actions (auth, profile, visits, uploads, share links, care circle, export, deletion) write non-blocking structured audit records with scalar metadata only — never health content or secrets.
+- Report processing runs through an in-process bounded-concurrency queue with retries/backoff, a per-visit `processingVersion` guard against stale writes, and startup recovery for visits left `processing`.
 - Helmet sets security headers; CSP on share pages uses `script-src 'self'` and no inline scripts.
 - CORS is restricted to `CORS_ORIGINS` plus non-browser clients with no `Origin` header.
 - Rate limits: auth 10 requests/15 min/IP, public share links 100/15 min/IP, all `/api` 300/15 min/IP.
@@ -205,11 +208,11 @@ Before treating HealthLog as production-ready for real patient data:
 - Configure real Cloudinary and Groq credentials and verify upload → OCR/AI → summary flows end to end; local verification only used placeholders.
 - Serve the API over HTTPS behind a reverse proxy and point `PUBLIC_BASE_URL` and `EXPO_PUBLIC_API_URL` at HTTPS URLs.
 - Move rate limiting to a shared store (for example Redis) for multi-instance deployments.
-- Add token revocation/refresh, email verification, password reset, and 2FA.
-- Add malware scanning and lifecycle policies for uploaded documents; Cloudinary URLs are bearer-accessible until rotated/deleted.
-- Add observability, error tracking, backups/restore drills, and audit logging.
+- Add token refresh, email verification, password reset, and 2FA.
+- Add malware scanning and private/signed delivery plus lifecycle policies for uploaded documents; Cloudinary URLs remain bearer-accessible until rotated/deleted.
+- Add observability, error tracking, backups/restore drills, and audit-log review tooling/admin UI (records are persisted, but there is no viewer or retention policy yet).
 - Add mobile component/navigation tests and native-device visual/E2E checks (unit tests currently cover the trend parsing/classification utilities).
-- Complete privacy/compliance work (consent, data export, account deletion, retention policy) appropriate to the deployment jurisdiction.
+- Complete privacy/compliance work (consent, retention policy, vendor agreements, legal review, breach process) appropriate to the deployment jurisdiction.
 
 For a detailed assessment, see `docs/Production-Audit-Report.md`.
 

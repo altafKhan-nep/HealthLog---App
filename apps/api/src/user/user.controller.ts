@@ -1,8 +1,20 @@
 import { Response } from "express";
+import bcrypt from "bcryptjs";
 import { User } from "../auth/auth.model";
+import { Visit } from "../visits/visit.model";
+import { Hospital } from "../hospitals/hospital.model";
+import { ShareLink } from "../shareLinks/shareLink.model";
+import { CareCircleRequest } from "../careCircle/careCircleRequest.model";
+import { AuditLog } from "../audit/auditLog.model";
 import { AuthedRequest } from "../middleware/requireAuth";
-import { uploadToCloudinary } from "../careCircle/config/cloudinary";
-import { isStringWithin, isValidDate, normalizeName } from "../utils/validation";
+import { uploadToCloudinary, deleteFromCloudinary } from "../careCircle/config/cloudinary";
+import { recordAudit } from "../audit/audit";
+import {
+  isStringWithin,
+  isValidDate,
+  MAX_PASSWORD_LENGTH,
+  normalizeName,
+} from "../utils/validation";
 
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 const ALLOWED_IMAGE_TYPES = new Set(["image/jpeg", "image/jpg", "image/png", "image/webp"]);
@@ -13,7 +25,7 @@ const BLOOD_TYPES = new Set(["", "A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-
 /** GET /api/user/profile — get current user's profile */
 export async function getProfile(req: AuthedRequest, res: Response) {
   try {
-    const user = await User.findById(req.userId).select("-passwordHash");
+    const user = await User.findById(req.userId).select("-passwordHash -tokenVersion -profilePicturePublicId");
     if (!user) return res.status(404).json({ error: "User not found" });
     return res.json(user);
   } catch (err) {
@@ -86,7 +98,7 @@ export async function updateProfile(req: AuthedRequest, res: Response) {
     }
 
     if (Object.keys(update).length === 0) {
-      const current = await User.findById(req.userId).select("-passwordHash");
+      const current = await User.findById(req.userId).select("-passwordHash -tokenVersion -profilePicturePublicId");
       if (!current) return res.status(404).json({ error: "User not found" });
       return res.json(current);
     }
@@ -95,8 +107,9 @@ export async function updateProfile(req: AuthedRequest, res: Response) {
       req.userId,
       { $set: update },
       { returnDocument: "after", runValidators: true }
-    ).select("-passwordHash");
+    ).select("-passwordHash -tokenVersion -profilePicturePublicId");
     if (!user) return res.status(404).json({ error: "User not found" });
+    await recordAudit("user.profile_updated", req, { userId: req.userId });
     return res.json(user);
   } catch (err) {
     console.error("[user] update profile error:", err);
@@ -133,17 +146,137 @@ export async function uploadProfilePicture(req: AuthedRequest, res: Response) {
       return res.status(400).json({ error: "Image must be smaller than 5MB" });
     }
 
-    const { url } = await uploadToCloudinary(fileBuffer, mime);
+    const existing = await User.findById(req.userId).select("profilePicturePublicId").lean();
+    if (!existing) return res.status(404).json({ error: "User not found" });
+
+    const { url, publicId } = await uploadToCloudinary(fileBuffer, mime);
 
     const user = await User.findByIdAndUpdate(
       req.userId,
-      { profilePicture: url },
+      { profilePicture: url, profilePicturePublicId: publicId },
       { returnDocument: "after", runValidators: true }
-    ).select("-passwordHash");
+    ).select("-passwordHash -tokenVersion -profilePicturePublicId");
     if (!user) return res.status(404).json({ error: "User not found" });
+
+    const previousPublicId = existing.profilePicturePublicId;
+    if (previousPublicId && previousPublicId !== publicId) {
+      try {
+        await deleteFromCloudinary(previousPublicId);
+      } catch {
+        console.error("[user] failed to delete previous profile picture");
+      }
+    }
+
+    await recordAudit("user.picture_updated", req, { userId: req.userId });
     return res.json(user);
   } catch (err) {
     console.error("[user] upload picture error:", err);
     return res.status(500).json({ error: "Failed to upload picture" });
+  }
+}
+
+/** GET /api/user/export — download all of the user's HealthLog data as JSON */
+export async function exportUserData(req: AuthedRequest, res: Response) {
+  try {
+    const userId = req.userId!;
+    const user = await User.findById(userId)
+      .select("-passwordHash -tokenVersion -profilePicturePublicId -__v")
+      .lean();
+    if (!user) return res.status(404).json({ error: "User not found" });
+
+    const [visits, hospitals, shareLinks, careCircleMembers, activity] = await Promise.all([
+      Visit.find({ userId }).populate("hospitalId", "name location type").sort({ visitDate: -1 }).lean(),
+      Hospital.find({ userId, isGlobal: false }).sort({ name: 1 }).lean(),
+      ShareLink.find({ userId })
+        .select("scope scopeParams oneTimeUse used expiresAt createdAt")
+        .sort({ createdAt: -1 })
+        .lean(),
+      User.find({ _id: { $in: user.careCircleMembers || [] } }).select("name email").lean(),
+      AuditLog.find({ userId }).sort({ createdAt: -1 }).limit(1000).lean(),
+    ]);
+
+    const { careCircleMembers: _memberIds, ...profile } = user as unknown as Record<string, unknown>;
+
+    await recordAudit("user.exported", req, { userId });
+
+    res.setHeader("Content-Disposition", `attachment; filename="healthlog-export-${userId}.json"`);
+    return res.json({
+      exportedAt: new Date().toISOString(),
+      formatVersion: 1,
+      profile,
+      careCircleMembers,
+      hospitals,
+      visits,
+      shareLinks,
+      activity,
+    });
+  } catch (err) {
+    console.error("[user] export error:", err);
+    return res.status(500).json({ error: "Failed to export your data" });
+  }
+}
+
+/** DELETE /api/user/account — permanently delete the account and all owned data */
+export async function deleteAccount(req: AuthedRequest, res: Response) {
+  try {
+    const userId = req.userId!;
+    const { password } = req.body ?? {};
+    if (typeof password !== "string" || password.length === 0) {
+      return res.status(400).json({ error: "Password is required to delete your account" });
+    }
+    if (password.length > MAX_PASSWORD_LENGTH) {
+      return res.status(401).json({ error: "Incorrect password" });
+    }
+
+    const user = await User.findById(userId).select("passwordHash profilePicturePublicId");
+    if (!user) return res.status(404).json({ error: "User not found" });
+
+    const passwordMatches = await bcrypt.compare(password, user.passwordHash);
+    if (!passwordMatches) {
+      await recordAudit("user.account_delete_denied", req, { userId, metadata: { reason: "bad_password" } });
+      return res.status(401).json({ error: "Incorrect password" });
+    }
+
+    const visits = await Visit.find({ userId })
+      .select("attachments.cloudinaryPublicId attachments.fileType")
+      .lean();
+    const assets: Array<{ publicId: string; resourceType: "image" | "raw" }> = [];
+    for (const visit of visits) {
+      for (const attachment of visit.attachments || []) {
+        if (attachment.cloudinaryPublicId) {
+          assets.push({
+            publicId: attachment.cloudinaryPublicId,
+            resourceType: attachment.fileType?.startsWith("image/") ? "image" : "raw",
+          });
+        }
+      }
+    }
+    if (user.profilePicturePublicId) {
+      assets.push({ publicId: user.profilePicturePublicId, resourceType: "image" });
+    }
+
+    await Promise.all([
+      Visit.deleteMany({ userId }),
+      Hospital.deleteMany({ userId, isGlobal: false }),
+      ShareLink.deleteMany({ userId }),
+      CareCircleRequest.deleteMany({ $or: [{ ownerId: userId }, { requesterId: userId }] }),
+      AuditLog.deleteMany({ userId }),
+      User.updateMany({ careCircleMembers: userId }, { $pull: { careCircleMembers: userId } }),
+      User.deleteOne({ _id: userId }),
+    ]);
+
+    for (const asset of assets) {
+      try {
+        await deleteFromCloudinary(asset.publicId, asset.resourceType);
+      } catch {
+        console.error("[user] failed to delete a Cloudinary asset during account deletion");
+      }
+    }
+
+    await recordAudit("user.account_deleted", req, { metadata: { deletedUserId: userId } });
+    return res.json({ message: "Account deleted" });
+  } catch (err) {
+    console.error("[user] delete account error:", err);
+    return res.status(500).json({ error: "Failed to delete account" });
   }
 }

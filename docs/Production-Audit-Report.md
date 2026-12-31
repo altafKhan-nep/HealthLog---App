@@ -1,6 +1,6 @@
 # HealthLog — Production Audit & Readiness Report
 
-**Date:** 2026-12-27  
+**Date:** 2026-12-31 (final update; original audit 2026-12-27)  
 **Repository:** `HealthLog---App`  
 **Scope:** `apps/api`, `apps/mobile`, `docs`, `.github/workflows`, local runtime verification  
 **Method:** Manual code review, targeted penetration-style checks, integration tests, typecheck/lint/build, bundle export, seed and live API checks.
@@ -16,19 +16,19 @@
 | Area | Weight | Score | Summary |
 |---|---:|---:|---|
 | Functionality & feature completeness | 15% | 85 | Auth, profiles, hospitals, visits/uploads, trends, care circle, share links/pages implemented. |
-| Security & privacy | 20% | 84 | Strong ownership checks, validation, escaping, rate limiting, hashed credentials, no-store API. API production dependencies now have 0 known advisories. Gaps: token revocation, distributed limits, malware scanning, external AI data handling. |
-| Correctness & data integrity | 15% | 80 | Ownership and share/care-circle semantics corrected; hospital stats recomputed; deprecated Mongoose update options migrated. Background AI processing still has concurrency/stale-result edge cases. |
-| Architecture & code quality | 10% | 80 | Clear API separation and importable Express app; validation/config/error utilities centralized. Some controller and share-query duplication remains. |
-| Performance & scalability | 10% | 65 | Indexed visit queries and bounded share limits. In-memory rate limits, unbounded trend aggregations, base64/50 MB body handling, and single-process background jobs limit scale. |
-| Mobile UI/UX & accessibility | 10% | 78 | Safe-area handling, read-only care-circle view, guarded mutations, accessibility labels/states improved. No native visual/E2E verification; some legacy UI patterns remain. |
-| Testing & QA | 10% | 78 | 12 API integration tests plus 7 mobile utility unit tests pass and cover critical flows, token rejection, rate limiting, and trend parsing. Still no React Native component/navigation/E2E tests, limited background/upload coverage, no live external-service tests. |
+| Security & privacy | 20% | 88 | Strong ownership checks, validation, escaping, rate limiting, hashed credentials, no-store API, logout token revocation (`tokenVersion`), persistent audit trail (sensitive actions, metadata only), and password-confirmed data export/deletion. API production dependencies have 0 known advisories. Gaps: distributed limits, malware scanning, private/signed uploads, external AI data handling. |
+| Correctness & data integrity | 15% | 84 | Ownership and share/care-circle semantics corrected; hospital stats recomputed; deprecated Mongoose update options migrated; report processing version-guarded against stale writes/deletions with retries, bounded concurrency, startup recovery, and PDF/raw-aware Cloudinary deletion. Batch uploads still converge on last completed file. |
+| Architecture & code quality | 10% | 82 | Clear API separation and importable Express app; validation/config/error/audit utilities centralized; report pipeline extracted into a dedicated processing/queue module. Some controller and share-query duplication remains. |
+| Performance & scalability | 10% | 68 | Indexed visit queries and bounded share limits; report jobs use a bounded-concurrency queue with backoff. In-memory rate limits/queue, unbounded trend aggregations, base64/50 MB body handling, and single-process jobs still limit horizontal scale. |
+| Mobile UI/UX & accessibility | 10% | 80 | Safe-area handling, read-only care-circle view, guarded mutations, accessibility labels/states improved, and Data & Privacy (export + password-confirmed account deletion) UI added. No native visual/E2E verification; some legacy UI patterns remain. |
+| Testing & QA | 10% | 80 | 14 API integration tests plus 7 mobile utility unit tests pass and cover critical flows, token revocation, export/deletion, expired/foreign tokens, rate limiting, and trend parsing. Still no React Native component/navigation/E2E tests, limited background/upload coverage, no live external-service tests. |
 | CI/CD & delivery | 5% | 88 | API typecheck/lint/build/test with MongoDB 7 service, mobile typecheck/lint/test, Node 20.19.0, `npm ci`, and critical-only production dependency audit gates. No deploy pipeline, mobile build/E2E job, or full SAST/secret scanning. |
-| Documentation & operations | 5% | 78 | README, `.env.example` defaults, and this audit updated. Older planning/design docs are historical; backups, monitoring, and runbooks still need operational completion. |
-| **Overall readiness** | **100%** | **80/100** | **Pilot-ready with documented constraints; not production-certified.** |
+| Documentation & operations | 5% | 80 | README, `.env.example` defaults, and this audit updated; audit records persisted. Older planning/design docs are historical; backups, monitoring, audit-log tooling, and runbooks still need operational completion. |
+| **Overall readiness** | **100%** | **82/100** | **Pilot-ready with documented constraints; not production-certified.** |
 
 **Automated/verification status at audit time:**
 
-- API: `npm run typecheck`, `npm run lint`, `npm run build`, and `npm test` pass; **12/12** integration tests pass.
+- API: `npm run typecheck`, `npm run lint`, `npm run build`, and `npm test` pass; **14/14** integration tests pass.
 - API dependencies: `npm audit --omit=dev` reports **0 vulnerabilities** (full audit also 0 after upgrading ESLint plugins).
 - Mobile: `npm run typecheck`, `npm run lint`, and `npm test` pass; **7/7** utility unit tests pass.
 - Mobile dependencies: `npm audit --omit=dev` reduced from 45 advisories (2 critical, 23 high) to 16 (0 critical, 5 high, all transitive Expo SDK 54 pins).
@@ -45,6 +45,14 @@
 - **CI:** Node pinned to `20.19.0` (required by Mongoose 9), `npm install` → `npm ci`, mobile test step added, and `npm audit --omit=dev --audit-level=critical` gate added for both apps.
 - **Docs/env:** `.env.example` files no longer contain a developer's LAN IP; defaults are localhost with Android emulator guidance. README updated for Node 20.19+, new dependency majors, test commands, and dependency status.
 - **Node requirement:** `apps/api/package.json` declares `engines.node >= 20.19.0`.
+
+### Post-audit product hardening (2026-12-31)
+
+- **Session revocation:** `User.tokenVersion` is embedded in each JWT (`ver`), checked on every authenticated request; `POST /api/auth/logout` increments it, invalidating all earlier tokens. Mobile sign-out calls the endpoint before clearing local storage.
+- **Account lifecycle:** `GET /api/user/export` returns profile, care-circle members, owned hospitals, visits, share links, and activity audit log (no secrets). `DELETE /api/user/account` requires the current password, removes owned records and care-circle links, deletes Cloudinary assets (image/raw-aware), and writes an audit record. Profile screen adds Data & Privacy controls with password confirmation modal.
+- **Audit trail:** `AuditLog` model plus non-blocking `recordAudit` helper records auth, profile, visit/attachment, share-link, care-circle, export, and account-deletion events with IP/user-agent and scalar-only metadata (never health content or secrets).
+- **Report processing reliability:** pipeline extracted to `visits/processing.ts`; in-process queue with bounded concurrency (`REPORT_WORKER_CONCURRENCY`, default 2), 3 attempts with exponential backoff, stale-write protection via per-visit `processingVersion`, startup recovery for visits left `processing`, and PDF-safe Cloudinary deletion (`resource_type: "raw"`).
+- **Tests:** added integration coverage for logout revocation/relogin, full export, password-confirmed account deletion, and database cleanup (14 total). API `npm audit` remains 0 vulnerabilities. Real Cloudinary/Groq credentials are present in the local ignored `.env`, but live upload/OCR verification and native device QA are still required before production.
 
 ---
 
@@ -88,7 +96,7 @@ Limitations:
 
 - Share-access query logic is duplicated between the public JSON API (`shareLinks.controller.ts`) and server-rendered HTML (`sharePages.ts`); a shared helper would prevent scope drift. A missing `lastNVisits` hospital filter was found and fixed in the JSON API during this audit.
 - Several controllers are long and combine validation, persistence, external calls, and aggregation. Extracting service functions would simplify unit testing.
-- Background report processing is fire-and-forget inside request handlers; there is no queue, retry policy, idempotency token, or job status endpoint.
+- Background report processing uses an in-process bounded queue with retries, version guard, and startup recovery, but it is not a durable distributed queue: jobs live in API memory, there is no job status endpoint, and multi-instance deployments would need a shared queue/worker.
 - Older documentation contains historical implementation snippets and planned phases that no longer match code; README now identifies current behavior and labels planning docs as historical.
 
 ---
@@ -110,11 +118,11 @@ Limitations:
 
 ### Known functional/edge-case limitations
 
-- Batch report uploads process each file concurrently against the same visit and overwrite extracted fields; the final summary is whichever finishes last. Deleting an attachment while an older background job is still running can race with the reprocessing/clear path unless guarded by a processing version/job token.
-- AI processing has no retry/backoff policy beyond marking the report ready with a fallback message on error.
+- Batch report uploads still process each file against the same visit and overwrite extracted fields; the final summary is whichever finishes last. Stale jobs are now blocked by `processingVersion` after newer uploads or attachment deletion, and failures retry 3 times with backoff before a friendly fallback summary is saved.
+- Durable multi-instance job processing still depends on a shared queue/worker; recovery currently rescans `processing` visits at API startup.
 - Share creation accepts any syntactically valid `hospitalId` for scoped links; results are still restricted to the owner's visits, so this is an empty-result UX issue rather than data exposure.
 - Date-only `dateRange` upper bounds are parsed as midnight, so visits later on the end date can be excluded unless the caller supplies an end-of-day timestamp.
-- Account lifecycle features (email verification, password reset, 2FA, account deletion/export) are not implemented.
+- Account export and password-confirmed deletion are implemented; email verification, password reset, and 2FA are not.
 
 ---
 
@@ -138,13 +146,13 @@ Limitations:
 
 1. **External data processors:** report images/text are sent to Cloudinary and Groq. Production needs vendor risk review, data-processing agreements, user consent/notice, retention controls, and region/compliance assessment.
 2. **Attachment privacy:** Cloudinary URLs are bearer-accessible to anyone possessing them; uploads are not malware-scanned. Use private/signed delivery where possible, malware scanning, and lifecycle/retention policies.
-3. **Token lifecycle:** JWTs are valid for 7 days with no revocation, rotation, refresh flow, or session/device management. Compromised tokens remain usable until expiry.
+3. **Token lifecycle:** Logout revokes all tokens via `tokenVersion`, so compromised tokens are invalidated on logout. JWTs remain valid for 7 days absent logout; there is no refresh/rotation flow or per-device session management.
 4. **Rate-limit durability:** limits use in-memory storage and are per process. Multi-instance deployments need a shared store (e.g., Redis) and proxy IP configuration.
 5. **Share-link storage:** high-entropy tokens are stored as-is in MongoDB; anyone with DB read access can use active links until expiry/revocation. Consider hashing tokens at rest and adding per-token view limits.
 6. **Account security:** no email verification, password reset, 2FA, breach-password checks, or login anomaly detection; signup returns `409` for existing emails (account enumeration trade-off).
-7. **Logging hygiene:** controllers log raw error objects; review/redact before centralized logging to avoid health-data leakage into logs. No structured audit trail exists for sensitive actions.
+7. **Logging hygiene:** controllers log raw error objects; review/redact before centralized logging to avoid health-data leakage into logs. A structured `AuditLog` trail now exists for sensitive actions, but it has no admin viewer, retention policy, or tamper-evidence.
 8. **Transport/deployment:** must run behind TLS/reverse proxy; local defaults are HTTP. Ensure `JWT_SECRET` and vendor keys live in a secret manager and rotate if ever exposed.
-9. **Compliance:** no documented consent, retention, export, deletion, or breach-notification workflow; needed before real patient deployment in most jurisdictions.
+9. **Compliance:** data export and account deletion endpoints/UI exist, but documented consent, retention, breach-notification, and vendor-agreement workflows are still needed before real patient deployment in most jurisdictions.
 
 ---
 
@@ -160,7 +168,7 @@ Limitations:
 
 - Trend endpoints unwind `extractedFields.testResults` across all ready visits per user in memory with no pagination/window. Large histories increase latency and memory; consider pre-aggregated trend collections or per-test limit/date filtering.
 - Global `express.json({ limit: "50mb" })` is large for an API; uploads are base64 JSON. Prefer multipart streaming/signed direct uploads and lower JSON limits.
-- Background report processing runs in-process (OCR/AI network calls) without a queue, concurrency cap, retries, or graceful shutdown draining. Horizontal scaling requires a worker/queue design.
+- Background report processing runs in-process with bounded concurrency, retries, and version-guarded writes, but without graceful shutdown draining or a distributed queue. Horizontal scaling requires a shared worker/queue design.
 - In-memory rate limiting does not coordinate across instances.
 - Mobile fetches full visit lists without pagination in several screens; large histories may affect startup/memory.
 - No response compression, HTTP caching strategy for static assets (static assets do set max-age), or performance budgets/monitoring.
@@ -179,10 +187,10 @@ Limitations:
 ### Remaining risks
 
 - No multi-document transaction wraps visit changes plus hospital stat updates or share consumption plus audit; a crash between operations can leave stats temporarily stale (repair script exists). MongoDB transactions or an outbox/reconciliation job would help.
-- Background processing lacks a processing version/token; stale jobs can write after attachment deletion or newer uploads.
+- Background processing is version-guarded (`processingVersion`), with startup recovery for stuck `processing` visits.
 - No data migration framework/versioning for schema changes.
-- No TTL index on expired share links/care-circle requests; expired records accumulate until manual cleanup.
-- Deletion paths remove primary documents and best-effort delete Cloudinary assets; orphan cleanup and user-account deletion/export workflows are absent.
+- Care-circle request records have a TTL index on `expiresAt`; expired share links still accumulate until cleanup.
+- Deletion paths remove primary documents and best-effort delete Cloudinary assets with correct image/raw resource types; orphan cleanup and reconciliation are still absent. Account export/deletion workflows are implemented.
 
 ---
 
@@ -211,7 +219,7 @@ Limitations:
 
 ### Current coverage
 
-- API integration suite: **12 tests**, all passing, covering health/security headers/CORS/JSON errors, auth normalization/hash/duplicates, bearer rejection, expired and foreign-signed tokens, `no-store` headers, per-IP auth rate limiting, hospital ownership/validation/delete protection, visit validation/cross-user writes/stats, care-circle approval/mutual access/revocation, share scopes/one-time use/revocation/lastN hospital filtering, HTML XSS escaping, trend normalization/classification, and profile validation.
+- API integration suite: **14 tests**, all passing, covering health/security headers/CORS/JSON errors, auth normalization/hash/duplicates, logout token revocation and re-login, bearer rejection, expired and foreign-signed tokens, `no-store` headers, per-IP auth rate limiting, hospital ownership/validation/delete protection, visit validation/cross-user writes/stats, care-circle approval/mutual access/revocation, share scopes/one-time use/revocation/lastN hospital filtering, HTML XSS escaping, trend normalization/classification, profile validation, data export, and password-confirmed account deletion with database cleanup.
 - Mobile unit suite: **7 tests** (`apps/mobile/tests/trends.test.ts`) covering reference-range parsing, inclusive/exclusive status classification, invalid inputs, and status labels.
 - CI: API typecheck, lint, build, and tests with `mongo:7` service; mobile typecheck, lint, and unit tests; Node 20.19.0; `npm ci`; critical-only production dependency audit gate for both apps.
 - Manual runtime checks: seed, live API smoke tests, mobile web export.
@@ -241,13 +249,13 @@ Recommended additions: share-query helper unit tests, upload/pipeline tests with
 
 1. Configure real Cloudinary/Groq credentials in a secret manager and execute upload/OCR/summary E2E tests.
 2. Deploy behind TLS with HTTPS `PUBLIC_BASE_URL` / `EXPO_PUBLIC_API_URL`; verify secure headers and proxy/rate-limit IP handling.
-3. Define token lifecycle (short-lived access + refresh/revocation, logout invalidation) and account recovery/verification.
-4. Add malware scanning and restricted/signed access for uploaded documents; document retention/deletion.
-5. Complete privacy/compliance requirements (consent, export, account deletion, retention, vendor agreements, audit logging).
+3. Extend token lifecycle with short-lived access + refresh flow, account recovery/verification, and 2FA (logout revocation is implemented).
+4. Add malware scanning and private/signed access for uploaded documents; document retention/deletion.
+5. Complete privacy/compliance requirements (consent, retention, vendor agreements, audit-log tooling/retention); export and account deletion are implemented.
 
 **P1 — before scaling / public launch**
 
-6. Move rate limiting to a shared store; add queue-based report processing with retries, concurrency control, and stale-job protection.
+6. Move rate limiting and the report queue to a shared store/worker for multi-instance scale (in-process retries, bounded concurrency, stale-job protection, and startup recovery are implemented).
 7. Add observability (structured redacted logs, metrics, tracing, alerting, health/readiness checks) and backup/restore drills.
 8. Expand mobile automated tests (component/navigation/E2E smoke tests) and native accessibility/device QA; add SAST/secret scanning and automated dependency updates to CI.
 9. Optimize trends/upload scalability (pre-aggregation or bounded queries; streaming/multipart uploads).
@@ -268,7 +276,7 @@ Recommended additions: share-query helper unit tests, upload/pipeline tests with
 | API typecheck | Pass |
 | API lint | Pass |
 | API build | Pass |
-| API tests | 12/12 pass (local MongoDB `_test` database) |
+| API tests | 14/14 pass (local MongoDB `_test` database) |
 | API dependency audit | 0 vulnerabilities (`npm audit`) |
 | Mobile typecheck | Pass |
 | Mobile lint | Pass |

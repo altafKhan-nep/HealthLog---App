@@ -17,7 +17,7 @@ interface AuthState {
   isLoading: boolean;
   signIn: (email: string, password: string) => Promise<{ error?: string }>;
   signUp: (name: string, email: string, password: string) => Promise<{ error?: string }>;
-  signOut: () => void;
+  signOut: () => Promise<void>;
   updateUser: (updates: Partial<User>) => void;
 }
 
@@ -134,6 +134,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   };
 
   const signOut = async () => {
+    // Revoke issued tokens server-side before clearing local state. Offline or
+    // expired sessions should still be able to sign out locally.
+    try {
+      if (token) {
+        apiClient.defaults.headers.common.Authorization = `Bearer ${token}`;
+        await apiClient.post("/api/auth/logout", {}, { timeout: 5000 });
+      }
+    } catch {
+      /* ignore network/auth errors */
+    }
     delete apiClient.defaults.headers.common.Authorization;
     setTokenState(null);
     setUser(null);
